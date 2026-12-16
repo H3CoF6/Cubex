@@ -50,7 +50,7 @@ fn wall_drag_and_keyboard_round_trip() {
     let hit = scene
         .pick(origin + cam.vector(V::new(-0.41, 0.24, 0.5)) * 300.)
         .unwrap();
-    let (axis, dir) = hit.drag(cam, cam.vector(V::Y) * 50.);
+    let (axis, dir) = hit.drag(cam, cam.vector(V::Y) * 50., DQuat::IDENTITY);
     let name = app
         .session
         .puzzle()
@@ -75,7 +75,7 @@ fn wall_drag_and_keyboard_round_trip() {
 fn scramble_and_switch() {
     fastrand::seed(42);
     let mut app = Cubex::default();
-    for i in 0..3 {
+    for i in 0..CUBES.len() {
         app.select_cube(i);
         app.scramble();
         for n in 0..=20 {
@@ -223,4 +223,63 @@ fn puppet_turns_reveal_covered_white_edge() {
     let image = tiny_skia::Pixmap::decode_png(&scene.png(480).unwrap()).unwrap();
     let color = image.pixel(pixel.x as u32, pixel.y as u32).unwrap();
     assert!(color.red() > 190 && color.green() > 190 && color.blue() > 190);
+}
+
+#[test]
+fn bagua_tracks_middle_layer_frame() {
+    let board = Board::load(3);
+    let parts = board.observe();
+    assert_eq!(parts.len(), 146);
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|p| p.trigram_rotation.is_some()
+                && p.solid
+                    .0
+                    .iter()
+                    .any(|f| f.sticker.is_some() && f.vertices.len() == 8))
+            .count(),
+        6
+    );
+    for name in board.scramble_options() {
+        let path = board.plan(&name).unwrap();
+        assert!((path.angle.abs() - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+    }
+    let moved = board.attempt(&"A0L1".into()).unwrap();
+    let frame = moved.frame();
+    assert!((frame * V::Y).z.abs() > 0.7);
+    let cam = Camera {
+        q: frame.inverse(),
+        zoom: 1.,
+    };
+    let origin = egui::pos2(300., 300.);
+    let parts = moved.observe();
+    let scene = Scene::new(&parts, cam, origin, 500., None, &scene::PALETTE);
+    let hit = scene.pick(origin).unwrap();
+    let (axis, dir) = hit.drag(cam, egui::vec2(50., 0.), frame);
+    assert_eq!(axis, 1);
+    let name = moved.drag_name(axis, hit.point, dir.x > 0., false).unwrap();
+    assert_eq!(name, "A2L1'");
+    assert!(moved.plan(&name).unwrap().moving.contains(&hit.part));
+    let restored = moved.attempt(&"A0L1'".into()).unwrap();
+    assert!(matches!(restored,Board::Bagua(a) if a.is_home()));
+}
+
+#[test]
+fn bagua_blocks_whole_puzzle_after_three_turns() {
+    let mut app = Cubex::default();
+    app.select_cube(3);
+    for name in ["A0L2", "A2L2", "A1L2"] {
+        play(&mut app, name);
+        assert_eq!(
+            app.session.events().last().unwrap().outcome,
+            Outcome::Applied
+        );
+    }
+    play(&mut app, "A0L0");
+    assert!(matches!(app.blocked, Some((_, Block::WholePuzzle))));
+    for name in ["A1L2'", "A2L2'", "A0L2'"] {
+        play(&mut app, name);
+    }
+    assert!(app.session.is_solved());
 }

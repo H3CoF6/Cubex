@@ -513,7 +513,7 @@ impl Cubex {
         }
         let scale = r.width().min(r.height()) * 0.94 / 5.94 * self.cam.zoom;
 
-        let wall_palette = [
+        let pcubes_palette = [
             C::from_rgb(200, 0, 0),
             C::from_rgb(255, 128, 10),
             C::from_rgb(0, 0, 200),
@@ -524,7 +524,7 @@ impl Cubex {
         let (unit, palette) = match self.session.puzzle() {
             Board::Classic(_) => (scale, &scene::PALETTE),
             Board::Puppet(_) => (scale * 0.64, &scene::PALETTE),
-            Board::Wall(_) => (scale * 3., &wall_palette),
+            Board::Wall(_) | Board::Bagua(_) => (scale * 3., &pcubes_palette),
         };
         let parts = self.session.observe();
         if let Some(pos) = ptr.interact_pos() {
@@ -550,7 +550,7 @@ impl Cubex {
                 if let Some(hit) = d.hit {
                     if delta.length() > 6. || d.locked.is_some() {
                         let (axis, tangent) =
-                            *d.locked.get_or_insert_with(|| hit.drag(self.cam, delta));
+                            *d.locked.get_or_insert_with(|| hit.drag(self.cam, delta, self.session.puzzle().frame()));
                         let distance = delta.dot(tangent) / (scale * 1.25);
                         let half = ui.input(|i| i.key_down(Key::Space));
                         let board = self.session.puzzle();
@@ -659,7 +659,7 @@ impl Cubex {
 
         let at = pos2(r.right() - 46., r.top() + 44.);
         for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
-            let v = self.cam.vector(glam::DVec3::AXES[i]);
+            let v = self.cam.vector(self.session.puzzle().frame() * glam::DVec3::AXES[i]);
             p.line_segment(
                 [at, at + v * 22.],
                 Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),

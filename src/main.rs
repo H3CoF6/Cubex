@@ -37,6 +37,12 @@ pub const CUBES: &[CubeSpec] = &[
         size: "3 × 3 × 4",
         keywords: "3x3x4 pcubes",
     },
+    CubeSpec {
+        id: "bagua",
+        name: "大雁八卦",
+        size: "Bagua · 45°",
+        keywords: "dayan bagua da yan ba gua 大雁八卦魔方 异形 pcubes",
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

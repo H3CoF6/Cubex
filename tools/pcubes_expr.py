@@ -148,6 +148,14 @@ class Parser:
             self.take(")")
             self.take("then")
             self.body(key[1:-1].lower() not in self.env.values)
+        elif self.accept("inc"):
+            self.take("(")
+            name = self.variable(self.take())
+            self.take(")")
+            self.take(";")
+            if name not in self.env.values:
+                raise Unsupported(f"undefined variable {name}")
+            self.env.values[name] = number(self.env.values[name]) + 1
         elif self.accept("for"):
             name = self.variable(self.take())
             self.take(":=")

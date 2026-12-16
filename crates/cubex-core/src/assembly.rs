@@ -202,6 +202,11 @@ impl Assembly {
         Ok(self)
     }
 
+    /// Rotation of the layer axes relative to the initial puzzle frame.
+    pub fn frame_rotation(&self) -> DQuat {
+        self.frame.rotation
+    }
+
     /// Restore the initial mechanical state. A custom goal may be unsatisfied there.
     pub fn solved(&self) -> Self {
         let mut result = self.clone();

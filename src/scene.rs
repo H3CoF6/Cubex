@@ -45,12 +45,13 @@ pub struct Hit {
     pub point: V,
 }
 impl Hit {
-    pub fn drag(self, cam: Camera, delta: Vec2) -> (usize, Vec2) {
+    pub fn drag(self, cam: Camera, delta: Vec2, frame: DQuat) -> (usize, Vec2) {
         // A tangent to the touched face determines the axis and direction.
         let (axis, v) = V::AXES
             .into_iter()
             .enumerate()
-            .filter(|(_, a)| self.normal.dot(*a).abs() < 0.5)
+            .map(|(i, a)| (i, frame * a))
+            .filter(|(_, a)| self.normal.dot(*a).abs() < 0.7)
             .map(|(i, a)| (i, cam.vector(a.cross(self.normal)).normalized()))
             .max_by(|(_, a), (_, b)| a.dot(delta).abs().total_cmp(&b.dot(delta).abs()))
             .unwrap();
@@ -66,6 +67,7 @@ struct Projected {
     hit: Hit,
     sticker: Option<usize>,
     hidden_edges: Vec<usize>,
+    trigram_rotation: Option<usize>,
 }
 
 impl Projected {
@@ -202,6 +204,33 @@ fn tint(color: Color, light: f64) -> Color {
     Color::from_rgb(r, g, b)
 }
 
+// Draw the eight trigrams in face coordinates so they follow the piece
+// through previews, turns and changes of viewing angle.
+fn trigrams(out: &mut Vec<Polygon>, pts: &[Pos2], rotation: usize, ink: Color) {
+    let center = pts[0].lerp(pts[4], 0.5);
+    for (i, bits) in [7, 3, 5, 1, 0, 4, 2, 6].into_iter().enumerate() {
+        let a = pts[(rotation + i) % 8];
+        let b = pts[(rotation + i + 1) % 8];
+        let at = |s, t| center.lerp(a.lerp(b, s), t);
+        for j in 0..3 {
+            let r = 0.42 + 0.174 * j as f32;
+            let mut bar = |x, y| {
+                out.push(Polygon {
+                    points: vec![at(x, r), at(x, r + 0.089), at(y, r + 0.089), at(y, r)],
+                    color: ink,
+                    hit: None,
+                })
+            };
+            if bits & (1 << j) != 0 {
+                bar(0.09, 0.91);
+            } else {
+                bar(0.09, 0.41);
+                bar(0.59, 0.91);
+            }
+        }
+    }
+}
+
 impl Scene {
     pub fn new(
         parts: &[Surface],
@@ -247,6 +276,7 @@ impl Scene {
                     },
                     sticker: f.sticker,
                     hidden_edges: f.hidden_edges.clone(),
+                    trigram_rotation: surface.trigram_rotation,
                 });
             }
         }
@@ -309,6 +339,11 @@ impl Scene {
                     color: tint(color, brightness),
                     hit: None,
                 });
+                if let Some(rotation) = face.trigram_rotation
+                    && face.screen.len() == 8
+                {
+                    trigrams(&mut faces, &face.screen, rotation, Color::BLACK);
+                }
             }
         }
         Self(faces, cam, origin, scale)
@@ -381,6 +416,7 @@ mod tests {
         solid.0[4].hidden_edges = vec![0, 2];
         let parts = [Surface {
             part: 7,
+            trigram_rotation: None,
             sub: 0,
             solid,
         }];

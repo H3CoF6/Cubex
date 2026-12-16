@@ -6,6 +6,25 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
+def extract_bagua_centers(root):
+    """Only the standard Bagua center markings have a desktop renderer."""
+    textures = root.findall("Textures")
+    bindings = root.findall("SetTextures")
+    if root.findtext("Interface/Name") != "Bagua" or len(textures) != 1 or len(bindings) != 1:
+        return None
+    group, binding = textures[0], bindings[0]
+    if (group.attrib or len(group) != 1 or group[0].tag != "Texture" or len(group[0])
+            or group[0].attrib != {"Name": "Bagua", "File": r"Puzzles\Other cubes\OctoCube\Bagua.vec"}
+            or binding.attrib or len(binding)):
+        return None
+    name, _, values = (binding.text or "").partition("=")
+    if name.strip() != "Bagua" or "".join(values.split()) != "22,0,3,56,0,7,70,0,3,75,0,1,89,0,5,123,0,1":
+        return None
+    root.remove(group)
+    root.remove(binding)
+    return "bagua_centers"
+
+
 def catalog(directory, geometry=False):
     if geometry:
         from pcubes_geometry import bandaged, Unsupported
@@ -43,6 +62,9 @@ def catalog(directory, geometry=False):
         record = {"source": source, "version": root.get("Data_Version"), "fields": fields}
         if geometry:
             try:
+                appearance = extract_bagua_centers(root)
+                if appearance:
+                    record["appearance"] = appearance
                 definition = bandaged(root)
                 if definition:
                     record["definition"] = definition

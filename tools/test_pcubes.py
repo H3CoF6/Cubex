@@ -9,6 +9,13 @@ from pcubes_planes import expand, planar, round_part, part
 
 
 class Geometry(unittest.TestCase):
+    def test_bagua_macro_counter(self):
+        env = Environment()
+        env.script("Id := 0; Inc(Id);")
+        self.assertEqual(env.scalar("Id"), 1)
+        with self.assertRaises(Unsupported):
+            env.script("Inc(Unknown);")
+
     def test_round_parts(self):
         env = Environment()
         env.script("R := 2;")
