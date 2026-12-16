@@ -1,0 +1,72 @@
+//! Headless play. Only the host owns the session and its authoritative state.
+pub mod cube;
+pub mod geometry;
+
+/// An attempt either produces the next state or leaves the current one intact.
+/// Actions describe physical paths when different paths have the same endpoint.
+pub trait Puzzle: Sized {
+    type Action;
+    type Observation;
+
+    /// Only information available to the player, never an import or solver record.
+    fn observe(&self) -> Self::Observation;
+    fn is_solved(&self) -> bool;
+    fn attempt(&self, action: &Self::Action) -> Option<Self>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    Blocked,
+}
+
+/// The index in the session's event stream gives the order, including failed tries.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Event<A> {
+    pub action: A,
+    pub outcome: Outcome,
+    pub solved: bool,
+}
+
+pub struct Session<P: Puzzle> {
+    puzzle: P,
+    events: Vec<Event<P::Action>>,
+}
+
+impl<P: Puzzle> Session<P> {
+    pub fn new(puzzle: P) -> Self {
+        Self {
+            puzzle,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn observe(&self) -> P::Observation {
+        self.puzzle.observe()
+    }
+
+    pub fn is_solved(&self) -> bool {
+        self.puzzle.is_solved()
+    }
+
+    pub fn events(&self) -> &[Event<P::Action>] {
+        &self.events
+    }
+
+    pub fn play(&mut self, action: P::Action) -> &Event<P::Action> {
+        let outcome = match self.puzzle.attempt(&action) {
+            Some(next) => {
+                self.puzzle = next;
+                Outcome::Applied
+            }
+            None => Outcome::Blocked,
+        };
+        let event = Event {
+            action,
+            outcome,
+            solved: self.is_solved(),
+        };
+        self.events.push(event);
+        self.events.last().unwrap()
+    }
+}

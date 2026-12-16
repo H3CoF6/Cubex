@@ -1,0 +1,133 @@
+//! Plane clipping of convex polyhedra. Winding is counterclockwise from outside.
+use glam::DVec3 as V;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub vertices: Vec<V>,
+    pub normal: V,
+    /// Index in the puzzle palette. Newly cut faces are bare.
+    pub sticker: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Solid(pub Vec<Face>);
+
+impl Solid {
+    pub fn cube(radius: f64) -> Self {
+        Self(
+            [V::X, -V::X, V::Y, -V::Y, V::Z, -V::Z]
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let u = if n.x == 0.0 { V::X } else { V::Y };
+                    let v = n.cross(u);
+                    Face {
+                        normal: n,
+                        sticker: Some(i),
+                        vertices: [n - u - v, n + u - v, n + u + v, n - u + v]
+                            .map(|p| p * radius)
+                            .to_vec(),
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Plane through `point` with a nonzero normal. Tangency does not split a solid.
+    pub fn split(self, point: V, normal: V) -> Vec<Self> {
+        const EPS: f64 = 1e-9;
+        let n = normal.normalize();
+        let dist = |p: V| (p - point).dot(n);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &p in self.0.iter().flat_map(|f| &f.vertices) {
+            lo = lo.min(dist(p));
+            hi = hi.max(dist(p));
+        }
+        if lo >= -EPS || hi <= EPS {
+            return vec![self];
+        }
+        let mut halves = [Self(Vec::new()), Self(Vec::new())];
+        let mut rim = Vec::new();
+        for face in self.0 {
+            let mut sides = [Vec::new(), Vec::new()];
+            let vs = &face.vertices;
+            for (&a, &b) in vs.iter().zip(vs.iter().cycle().skip(1)) {
+                let (da, db) = (dist(a), dist(b));
+                if da <= EPS {
+                    sides[0].push(a);
+                }
+                if da >= -EPS {
+                    sides[1].push(a);
+                }
+                if da.abs() <= EPS {
+                    rim.push(a);
+                } else if db.abs() > EPS && da.signum() != db.signum() {
+                    let p = a.lerp(b, da / (da - db));
+                    for side in &mut sides {
+                        side.push(p);
+                    }
+                    rim.push(p);
+                }
+            }
+            for (piece, vertices) in halves.iter_mut().zip(sides) {
+                if vertices.len() >= 3 {
+                    piece.0.push(Face {
+                        vertices,
+                        normal: face.normal,
+                        sticker: face.sticker,
+                    });
+                }
+            }
+        }
+        let center = rim.iter().sum::<V>() / rim.len() as f64;
+        let u = n.any_orthonormal_vector();
+        let v = n.cross(u);
+        let angle = |p: V| (p - center).dot(v).atan2((p - center).dot(u));
+        rim.sort_by(|a, b| angle(*a).total_cmp(&angle(*b)));
+        rim.dedup_by(|a, b| a.distance(*b) < EPS);
+        if rim.first().unwrap().distance(*rim.last().unwrap()) < EPS {
+            rim.pop();
+        }
+        halves[0].0.push(Face {
+            normal: n,
+            vertices: rim.clone(),
+            sticker: None,
+        });
+        rim.reverse();
+        halves[1].0.push(Face {
+            normal: -n,
+            vertices: rim,
+            sticker: None,
+        });
+        halves.into()
+    }
+
+    pub fn center(&self) -> V {
+        let mut vs = self.0.iter().flat_map(|f| &f.vertices);
+        let count = vs.clone().count();
+        vs.by_ref().sum::<V>() / count as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn diagonal_cut_preserves_volume_and_outward_winding() {
+        let pieces = Solid::cube(1.).split(V::ZERO, V::ONE);
+        assert_eq!(pieces.len(), 2);
+        for part in pieces {
+            assert_eq!(part.0.last().unwrap().vertices.len(), 6);
+            let mut volume = 0.;
+            for f in part.0 {
+                let a = f.vertices[0];
+                for bc in f.vertices[1..].windows(2) {
+                    let area = (bc[0] - a).cross(bc[1] - a);
+                    assert!(area.dot(f.normal) > 0.);
+                    volume += area.dot(a) / 6.;
+                }
+            }
+            assert!((volume - 4.).abs() < 1e-9);
+        }
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "cubex"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
+glam = "0.30"
+tiny-skia = "0.11"
+fastrand = "2"
+cubex-core = { path = "crates/cubex-core" }
+
+[workspace]
+members = ["crates/cubex-core"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.release]
+strip = true
+lto = "thin"
