@@ -20,3 +20,25 @@ python3 tools/import_pcubes.py ../pCubes/Puzzles > catalog.json
 ```
 
 每条记录的 `source` 是相对于输入目录的路径。原始文件版本保存在 `version`，`fields` 下各字段均为字符串数组，保留多条菜单和链接。缺少 Interface 或菜单的文件列在 `skipped`，解析失败的文件列在 `errors` 且命令返回非零状态。工具只读取 XML 元数据，不执行魔方脚本。
+
+## 无界面试转
+
+`cubex-twistylab` 从标准输入读取 TwistyLab v1 分享码或分享接口的 JSON 响应。支持基本循环、逆转、同一基本转动的二次组合、连体组和离散碰撞轨道。默认使用离散规则，忽略附带解法和显示模型。
+
+以下示例使用 [傀儡 1 号分享](https://twistylab.app/api/shares/IV3ddVOhDKHn) 去掉解法后的离线样本。省略 `--solved` 时从分享局面开始。
+
+```sh
+cargo run -q -p cubex-twistylab --example play -- --solved u "R'" R2 < crates/cubex-twistylab/tests/puppet.code
+```
+
+做完 `u` 后，`R'` 被挡，局面保持不变。随后 `R2` 沿 `R` 方向通过。输出的有符号步数表示在碰撞轨道上走了多少格。显式指定方向可调用 `Session::play(Motion { ... })`，自动选择可行方向可用 `play_named`。
+
+原生三维谜题通过 `cubex_core::assembly::Assembly` 定义。每个刚体分别提供选层体积、碰撞凸多面体和显示表面。调用 `preview` 可取得参与转动的零件，或跨层原因、首次发生阻挡的接触角（弧度）。复原判定要求每个刚体回到初始位置和朝向。参见 [偏心轴与凸起碰撞示例](crates/cubex-core/tests/assembly.rs)。
+
+傀儡 1 号还支持用 `--geometry` 独立试转。程序从形状、贴纸和捆绑信息构建 20 个刚体，按三维运动路径检查阻挡。大写转单层，小写转两层。这里的半转必须指定方向，`R2` 沿 `R` 转，`R2'` 沿 `R'` 转。
+
+```sh
+cargo run -q -p cubex-twistylab --example play -- --geometry --solved R u "R'" "R2'" R2 < crates/cubex-twistylab/tests/puppet.code
+```
+
+第一步 `R` 会跨过连体块。完成 `u` 后，`R'` 和 `R2'` 起转就会碰到另一块，`R2` 能转过去。输出的接触角使用度数。模型保留外层方格的完整尺寸，收窄了内层碰撞体以预留转动空间。分享码没有实物倒角和装配间隙，接触角只适用于这个模型。

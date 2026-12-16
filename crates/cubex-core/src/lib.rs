@@ -1,6 +1,9 @@
 //! Headless play. Only the host owns the session and its authoritative state.
+pub mod assembly;
 pub mod cube;
 pub mod geometry;
+pub mod mechanism;
+mod sweep;
 
 /// An attempt either produces the next state or leaves the current one intact.
 /// Actions describe physical paths when different paths have the same endpoint.

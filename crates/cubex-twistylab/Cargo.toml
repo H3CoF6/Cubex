@@ -1,0 +1,12 @@
+[package]
+name = "cubex-twistylab"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cubex-core = { path = "../cubex-core" }
+base64 = "0.22"
+flate2 = "1"
+glam = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
