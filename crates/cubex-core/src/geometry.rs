@@ -202,6 +202,44 @@ impl Solid {
         halves.into()
     }
 
+    /// pCubes starts the cap with the reversed first section segment in
+    /// source face order. Each half has its own starting vertex and winding.
+    pub(crate) fn mask_rim(&mut self, point: V, n: V, mask: u64) {
+        let on_plane = |p: V| (p - point).dot(n).abs() <= 1e-9;
+        let hidden = |i: usize| mask == u64::MAX || (i < 64 && mask & (1 << i) != 0);
+        let (cap, sides) = self.0.split_last_mut().unwrap();
+        if sides.is_empty() {
+            if hidden(0) {
+                let vs = &cap.vertices;
+                for (i, (&a, &b)) in vs.iter().zip(vs.iter().cycle().skip(1)).enumerate() {
+                    if on_plane(a) && on_plane(b) {
+                        cap.hidden_edges.push(i);
+                    }
+                }
+            }
+            return;
+        }
+        let mut start = None;
+        for side in sides {
+            let vs = &side.vertices;
+            for (i, (&a, &b)) in vs.iter().zip(vs.iter().cycle().skip(1)).enumerate() {
+                if !on_plane(a) || !on_plane(b) {
+                    continue;
+                }
+                let Some(j) = cap.vertices.iter().position(|p| p.distance(b) < 1e-9) else {
+                    continue;
+                };
+                let origin = *start.get_or_insert(j);
+                let index = (j + cap.vertices.len() - origin) % cap.vertices.len();
+                side.hidden_edges.retain(|&e| e != i);
+                if hidden(index) {
+                    side.hidden_edges.push(i);
+                    cap.hidden_edges.push(j);
+                }
+            }
+        }
+    }
+
     /// A point on a shared boundary belongs to both closed solids.
     pub fn contains(&self, point: V) -> bool {
         if let [face] = self.0.as_slice() {
@@ -230,6 +268,21 @@ impl Solid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_rim_starts_on_first_intersected_face_of_each_half() {
+        for mut piece in Solid::cube(1.).split(V::ZERO, V::Z) {
+            piece.mask_rim(V::ZERO, V::Z, 3);
+            let (cap, sides) = piece.0.split_last().unwrap();
+            assert_eq!(cap.hidden_edges.len(), 2);
+            assert_eq!(sides[0].hidden_edges.len(), 1);
+            let i = sides[0].hidden_edges[0];
+            let j = cap.hidden_edges[0];
+            assert_eq!(cap.vertices[j], sides[0].vertices[(i + 1) % 4]);
+            assert_eq!(cap.hidden_edges[1], (j + 1) % 4);
+            assert_eq!(sides.iter().map(|s| s.hidden_edges.len()).sum::<usize>(), 2);
+        }
+    }
+
     #[test]
     fn diagonal_cut_preserves_volume_and_outward_winding() {
         let pieces = Solid::cube(1.).split(V::ZERO, V::ONE);

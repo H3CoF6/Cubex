@@ -463,7 +463,9 @@ def translate(root, figures):
                             raise Unsupported("connected layer out of range")
                         rule["connected"].append(layers)
                     continue
-                if saved and node.tag != "RemoveGrayParts":
+                # Rigid transforms move the goal and its reference axes together.
+                rigid = node.tag == "Transfer" or (node.tag == "Turn" and "NormVector" in node.attrib)
+                if saved and node.tag != "RemoveGrayParts" and not rigid:
                     raise Unsupported("geometry after SaveSolvedState")
                 if node.tag in ("Part", "Cylinder", "Circle"):
                     build = part if node.tag == "Part" else round_part
@@ -489,10 +491,10 @@ def translate(root, figures):
                         suffixes = ("2", "1") if node.tag == "Split" else ("", "")
                         masks = [integer(env.scalar(node.get("InvisibleEdges" + k, "0")))
                                  for k in suffixes]
-                        if any(m not in (0, -1) for m in masks):
-                            raise Unsupported("partial cut edge mask")
+                        if any(m < -1 or m > 0xffffffff for m in masks):
+                            raise Unsupported("invalid cut edge mask")
                         if any(masks):
-                            args["hide_rim"] = list(map(bool, masks))
+                            args["hide_rim"] = [bool(m) if m in (0, -1) else m for m in masks]
                         if dynamic and "Axis" in node.attrib:
                             axis = integer(env.scalar(node.get("Axis")))
                             index = next(i for i, item in enumerate(planes[axis]) if item is p)

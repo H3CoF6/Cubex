@@ -180,6 +180,29 @@ enum CutSide {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Rim {
+    All(bool),
+    Bits(u32),
+}
+
+impl Default for Rim {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+impl Rim {
+    fn mask(self) -> u64 {
+        match self {
+            Self::All(true) => u64::MAX,
+            Self::All(false) => 0,
+            Self::Bits(bits) => bits.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cut {
     normal: [f64; 3],
@@ -191,7 +214,7 @@ struct Cut {
     #[serde(default)]
     stickers: [Option<usize>; 2],
     #[serde(default)]
-    hide_rim: [bool; 2],
+    hide_rim: [Rim; 2],
 }
 
 impl Cut {
@@ -201,7 +224,7 @@ impl Cut {
             self.normal.into(),
             self.keep,
             self.stickers,
-            self.hide_rim,
+            self.hide_rim.map(Rim::mask),
         )
     }
 }
@@ -220,7 +243,7 @@ enum Operation {
         #[serde(default)]
         stickers: [Option<usize>; 2],
         #[serde(default)]
-        hide_rim: [bool; 2],
+        hide_rim: [Rim; 2],
     },
     HideAll,
     ShowAll,
@@ -269,7 +292,7 @@ impl Operation {
                 keep,
                 stickers,
                 hide_rim,
-            } => b.cut_axis_with_rims(axis, plane, keep, stickers, hide_rim)?,
+            } => b.cut_axis_with_rims(axis, plane, keep, stickers, hide_rim.map(Rim::mask))?,
             Self::SplitByAxes => b.split_by_axes()?,
             Self::HideAll => b.set_visible(false),
             Self::ShowAll => b.set_visible(true),
@@ -587,7 +610,7 @@ mod tests {
         assert!(!disk.contains(V::X + 3. * V::Y));
         let mut b = Builder::default();
         b.add(disk).unwrap();
-        b.cut_with_rims(V::ZERO, V::Y, Keep::Both, [Some(8); 2], [true, false])
+        b.cut_with_rims(V::ZERO, V::Y, Keep::Both, [Some(8); 2], [u64::MAX, 0])
             .unwrap();
         let parts: Vec<_> = b.visible().collect();
         assert_eq!(parts.len(), 2);

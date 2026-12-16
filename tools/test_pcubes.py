@@ -178,6 +178,8 @@ class PlaneImport(unittest.TestCase):
             planar(root, Path("."))
         ET.SubElement(root.find("Axes"), "Axis", NormVector="1;0;0")
         self.assertEqual(planar(root, Path("."))[0]["solved"], "color_pattern")
+        ET.SubElement(figure, "Turn", NormVector="0;1;0", Angle="Pi/2")
+        self.assertEqual(planar(root, Path("."))[0]["builder"][-1]["rotate"]["degrees"], 90)
         ET.SubElement(figure, "SplitByAxes")
         with self.assertRaises(Unsupported):
             planar(root, Path("."))
