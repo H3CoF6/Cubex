@@ -1,0 +1,275 @@
+"""Translate pCubes convex stock, plane operations and fixed axes into Cubex."""
+from collections import Counter
+import math
+import re
+from xml.etree import ElementTree as ET
+
+from pcubes_expr import Environment, Unsupported, integer, number
+
+
+def check(node, attrs="", children=""):
+    extra = sorted((set(node.attrib) - set(attrs.split())) |
+                   {c.tag for c in node if c.tag not in children.split()})
+    if extra:
+        raise Unsupported(f"unsupported {node.tag} parameters: {', '.join(extra)}")
+
+
+def components(text):
+    values = text.strip().rstrip(";").split(";")
+    if len(values) != 3:
+        raise Unsupported("expected three components")
+    return values
+
+
+def vector(env, text):
+    x, y, z = map(env.scalar, components(text))
+    return [x, z, -y]
+
+
+def vectors(env, text):
+    dims = components(text)
+    arrays = [env.array(d) for d in dims]
+    length = min((len(a) for a in arrays if a), default=1)
+    xs, ys, zs = [a or [env.scalar(d)]*length for d, a in zip(dims, arrays)]
+    return [[x, z, -y] for x, y, z in zip(xs, ys, zs)]
+
+
+def unit(v):
+    length = number(math.hypot(*v))
+    if not length:
+        raise Unsupported("zero normal")
+    return [x/length for x in v]
+
+
+def plane(normal, pivot, distance):
+    return {"normal": normal, "point": [number(p+d*distance) for p, d in zip(pivot, normal)]}
+
+
+def axes(env, group, planes, turns):
+    params = "TurningAngles PlaneDistances FixedLayers"
+    check(group, params + " NormVectors", "Axis")
+    entries = []
+    if "NormVectors" in group.attrib:
+        for normal in vectors(env, group.get("NormVectors")):
+            entries.append((normal, [0, 0, 0], group.attrib))
+    for axis in group:
+        check(axis, params + " NormVector BaseVector")
+        entries.append((vector(env, axis.get("NormVector", "1;0;0")),
+                        vector(env, axis.get("BaseVector", "0;0;0")),
+                        {**group.attrib, **axis.attrib}))
+    for normal, pivot, attrs in entries:
+        normal = unit(normal)
+        distances = []
+        for expr in attrs.get("PlaneDistances", "").split(";"):
+            if expr.strip():
+                distances.extend(env.array(expr) or [env.scalar(expr)])
+        distances.sort()
+        ds = [d for i, d in enumerate(distances) if not i or d-distances[i-1] > 1e-4]
+        angles = [env.scalar(e) for e in attrs.get("TurningAngles", "").split(";")]
+        if len(angles) == 1:
+            angles *= len(ds)+1
+        if len(angles) != len(ds)+1:
+            raise Unsupported("wrong number of layer angles")
+        fixed = {integer(env.scalar(e)) for e in attrs.get("FixedLayers", "").split(";") if e.strip()}
+        if any(i < 0 or i >= len(angles) for i in fixed):
+            raise Unsupported("invalid fixed layer")
+        for i, angle in enumerate(angles):
+            if i in fixed or abs(angle) < 1e-4:
+                continue
+            name = f"A{len(planes)}L{i}"
+            deg = number(math.degrees(angle))
+            turns.append({"axis": normal, "pivot": pivot,
+                          "min": ds[i-1] if i else None, "max": ds[i] if i < len(ds) else None,
+                          "degrees": {name: -deg, name+"'": deg}})
+        planes.append([plane(normal, pivot, d) for d in ds])
+
+
+def cut_planes(env, node, planes):
+    split = node.tag == "Split"
+    attrs = "Color1 Color2" if split else "Color"
+    if "Axis" in node.attrib:
+        check(node, attrs + (" Axis From" if split else " Axis From To"))
+        axis = integer(env.scalar(node.get("Axis")))
+        if not 0 <= axis < len(planes) or not ("From" in node.attrib or "To" in node.attrib):
+            raise Unsupported("invalid cutting axis")
+        for key in ("From", "To"):
+            if key in node.attrib:
+                index = integer(env.scalar(node.get(key))) - 1
+                if not 0 <= index < len(planes[axis]):
+                    raise Unsupported("invalid cutting plane")
+                yield planes[axis][index], key == "From"
+    else:
+        check(node, attrs, "Plane")
+        if len(node) != 1:
+            raise Unsupported("expected a single Plane")
+        p = node[0]
+        check(p, "NormVector BaseVector NormDistance")
+        yield plane(unit(vector(env, p.get("NormVector", "0;0;1"))),
+                    vector(env, p.get("BaseVector", "0;0;0")),
+                    env.scalar(p.get("NormDistance", "0"))), True
+
+
+def sub(a, b):
+    return [x-y for x, y in zip(a, b)]
+
+
+def dot(a, b):
+    return sum(x*y for x, y in zip(a, b))
+
+
+def cross(a, b):
+    x, y, z = a
+    u, v, w = b
+    return [y*w-z*v, z*u-x*w, x*v-y*u]
+
+
+def mesh(vertices, faces, stickers):
+    # Figure includes can overwrite just a prefix of an existing coordinate array.
+    used = sorted({i for face in faces for i in face})
+    remap = {old: new for new, old in enumerate(used)}
+    vs = [vertices[i] for i in used]
+    fs = [[remap[i] for i in face] for face in faces]
+
+    # Reject unsupported source geometry before it can invalidate a whole catalog.
+    # Rust also validates standalone definitions and normalizes face winding.
+    edges = Counter()
+    for ids in fs:
+        if len(set(ids)) != len(ids):
+            raise Unsupported("repeated face vertex")
+        a = vs[ids[0]]
+        pairs = list(zip(ids, ids[1:]+ids[:1]))
+        areas = [cross(sub(vs[i], a), sub(vs[j], a)) for i, j in pairs]
+        n = unit([sum(dim) for dim in zip(*areas)])
+        ds = [dot(n, sub(v, a)) for v in vs]
+        if any(abs(ds[i]) > 1e-9 for i in ids):
+            raise Unsupported("non-planar face")
+        if (min(ds) < -1e-9 and max(ds) > 1e-9) or max(map(abs, ds)) <= 1e-9:
+            raise Unsupported("non-convex or flat mesh")
+        for i, j in pairs:
+            edges[tuple(sorted((i, j)))] += 1
+            inward = unit(cross(n, sub(vs[j], vs[i])))
+            if any(dot(inward, sub(vs[k], vs[i])) < -1e-9 for k in ids):
+                raise Unsupported("non-convex face")
+    if any(n != 2 for n in edges.values()) or len(vs)+len(fs) != len(edges)+2:
+        raise Unsupported("open or non-manifold mesh")
+    return {"vertices": vs, "faces": fs, "stickers": stickers}
+
+
+def part(env, node, color):
+    check(node, children="Vertices Faces")
+    if not node.findall("Vertices") or len(node.findall("Faces")) != 1:
+        raise Unsupported("missing vertices or faces")
+    vs, fs, stickers = [], [], []
+    for block in node.findall("Vertices"):
+        check(block, "Vectors", "Add")
+        if "Vectors" in block.attrib:
+            vs.extend(vectors(env, block.get("Vectors")))
+        for item in block:
+            check(item, "Vector")
+            vs.append(vector(env, item.get("Vector", "")))
+    faces = node.find("Faces")
+    check(faces, children="Face")
+    for face in faces:
+        check(face, "Color VertexIndexes")
+        ids = [integer(env.scalar(e)) for e in face.get("VertexIndexes", "").split(";")]
+        if len(set(ids)) < 3 or min(ids) < 0 or max(ids) >= len(vs):
+            raise Unsupported("invalid polygon indices")
+        fs.append(ids)
+        stickers.append(color(face.get("Color")))
+    if len(fs) < 4:
+        raise Unsupported("expected closed polyhedron")
+    return mesh(vs, fs, stickers)
+
+
+def translate(root, figures):
+    if root.find("Figure") is None or not any(
+            n.tag in ("SplitByAxes", "Cut", "Split") for n in root.find("Figure")):
+        return None
+    check(root, "Data_Version", "Interface Script Axes Figure Macros")
+    if len(root.findall("Figure")) != 1:
+        raise Unsupported("multiple figures")
+
+    def include(name):
+        path = figures / "Scripts" / name
+        if path.resolve().parent != figures.resolve() / "Scripts":
+            raise Unsupported("invalid include")
+        return path.read_text(encoding="utf-8-sig")
+
+    env = Environment(include)
+    planes, turns, cuts, palette = [], [], [], []
+
+    def color(expr):
+        if expr is None:
+            return None
+        rgb = expr.strip().upper()
+        if not re.fullmatch("[0-9A-F]{6}", rgb):
+            rgb = env.value(expr)
+        if not isinstance(rgb, str):
+            raise Unsupported("invalid face color")
+        if rgb not in palette:
+            palette.append(rgb)
+        return palette.index(rgb)
+
+    shape = None
+    remove_bare = False
+    for section in root:
+        if section.tag == "Script":
+            check(section)
+            env.script(section.text or "")
+        elif section.tag == "Axes":
+            axes(env, section, planes, turns)
+        elif section.tag == "Figure":
+            check(section, children="LoadFrom Part Script SplitByAxes Split Cut RemoveGrayParts")
+            for node in section:
+                if remove_bare:
+                    raise Unsupported("operations after RemoveGrayParts")
+                if node.tag == "LoadFrom":
+                    check(node, "File")
+                    path = node.get("File", "")
+                    if not re.fullmatch(r"Figures\\[\w ]+\.xml", path, re.I):
+                        raise Unsupported("custom figure include")
+                    file = figures / path.split("\\")[-1]
+                    if file.resolve().parent != figures.resolve():
+                        raise Unsupported("invalid figure")
+                    template = ET.parse(file).getroot()
+                    if [n.tag for n in template] != ["Script", "Part"]:
+                        raise Unsupported("custom figure template")
+                    check(template[0])
+                    env.script(template[0].text or "")
+                    node = template[1]
+                if node.tag == "Script":
+                    check(node)
+                    env.script(node.text or "")
+                elif node.tag == "Part":
+                    if shape is not None:
+                        raise Unsupported("multiple source parts")
+                    shape = part(env, node, color)
+                elif shape is None:
+                    raise Unsupported("cut before source part")
+                elif node.tag == "SplitByAxes":
+                    check(node)
+                    cuts.extend(p for group in planes for p in group)
+                elif node.tag == "RemoveGrayParts":
+                    check(node)
+                    remove_bare = True
+                else:
+                    for p, positive in cut_planes(env, node, planes):
+                        if node.tag == "Split":
+                            stickers = [color(node.get("Color2")), color(node.get("Color1"))]
+                            cuts.append(dict(p, stickers=stickers))
+                        else:
+                            cuts.append(dict(p, keep="positive" if positive else "negative",
+                                             stickers=[color(node.get("Color"))]*2))
+    if not shape or not turns or not cuts:
+        raise Unsupported("missing solid, cuts or turns")
+    body = {"surface": [shape], "cuts": cuts, "remove_bare": remove_bare}
+    return {"version": 1, "parts": [body], "turns": turns}, palette
+
+
+def planar(root, figures):
+    try:
+        return translate(root, figures)
+    except Unsupported:
+        raise
+    except (ValueError, ArithmeticError, RecursionError, OSError, ET.ParseError) as exc:
+        raise Unsupported(f"invalid geometry source: {exc}") from exc

@@ -18,10 +18,80 @@ pub struct Definition {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
-    surface: Vec<Cuboid>,
-    logical: Option<Vec<Cuboid>>,
-    collision: Option<Vec<Cuboid>>,
+    surface: Vec<Shape>,
+    logical: Option<Vec<Shape>>,
+    collision: Option<Vec<Shape>>,
     unmarked_axis: Option<[f64; 3]>,
+    #[serde(default)]
+    cuts: Vec<Cut>,
+    #[serde(default)]
+    remove_bare: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Shape {
+    Box(Cuboid),
+    Convex(Polyhedron),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Polyhedron {
+    vertices: Vec<[f64; 3]>,
+    faces: Vec<Vec<usize>>,
+    stickers: Option<Vec<Option<usize>>>,
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Keep {
+    #[default]
+    Both,
+    Negative,
+    Positive,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cut {
+    normal: [f64; 3],
+    #[serde(default)]
+    point: [f64; 3],
+    #[serde(default)]
+    keep: Keep,
+    /// Stickers for newly exposed negative and positive halves.
+    #[serde(default)]
+    stickers: [Option<usize>; 2],
+}
+
+impl Cut {
+    fn apply(self, pieces: Vec<Solid>) -> Result<Vec<Solid>, &'static str> {
+        let n = V::from_array(self.normal)
+            .try_normalize()
+            .ok_or("invalid cut normal")?;
+        let point = V::from_array(self.point);
+        if !point.is_finite() || !n.is_normalized() {
+            return Err("invalid cut plane");
+        }
+        let mut result = Vec::new();
+        for piece in pieces {
+            let halves = piece.split(point, n);
+            let split = halves.len() == 2;
+            for (side, mut half) in halves.into_iter().enumerate() {
+                let positive = if split {
+                    half.0.last_mut().unwrap().sticker = self.stickers[side];
+                    side == 1
+                } else {
+                    (half.center() - point).dot(n) > 0.
+                };
+                if self.keep == Keep::Both || (self.keep == Keep::Positive) == positive {
+                    result.push(half);
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[derive(Deserialize)]
@@ -40,15 +110,28 @@ struct Layer {
     axis: [f64; 3],
     #[serde(default)]
     pivot: [f64; 3],
-    min: f64,
-    max: f64,
+    #[serde(deserialize_with = "Option::deserialize")]
+    min: Option<f64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    max: Option<f64>,
     degrees: BTreeMap<String, f64>,
 }
 
-fn solids(bounds: Vec<Cuboid>) -> Result<Vec<Solid>, &'static str> {
-    bounds
+fn solids(shapes: Vec<Shape>) -> Result<Vec<Solid>, &'static str> {
+    shapes
         .into_iter()
-        .map(|b| {
+        .map(|shape| {
+            let b = match shape {
+                Shape::Convex(p) => {
+                    let vs: Vec<_> = p.vertices.into_iter().map(V::from_array).collect();
+                    let stickers = p.stickers.unwrap_or_else(|| vec![None; p.faces.len()]);
+                    if stickers.len() != p.faces.len() {
+                        return Err("expected one sticker per face");
+                    }
+                    return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
+                }
+                Shape::Box(b) => b,
+            };
             let lo = V::from_array(b.min);
             let hi = V::from_array(b.max);
             let extent = hi - lo;
@@ -82,6 +165,32 @@ impl Definition {
         let mut parts = Vec::new();
         let mut centers = Vec::new();
         for body in self.parts {
+            if !body.cuts.is_empty() || body.remove_bare {
+                // A cut creates independent parts. Custom hulls and center
+                // symmetry only have meaning on a finished rigid body.
+                if body.surface.len() != 1
+                    || body.logical.is_some()
+                    || body.collision.is_some()
+                    || body.unmarked_axis.is_some()
+                {
+                    return Err("cutting requires one solid without overrides");
+                }
+                let mut pieces = solids(body.surface)?;
+                for cut in body.cuts {
+                    pieces = cut.apply(pieces)?;
+                }
+                for piece in pieces {
+                    if body.remove_bare && piece.0.iter().all(|f| f.sticker.is_none()) {
+                        continue;
+                    }
+                    parts.push(Part {
+                        logical: vec![piece.clone()],
+                        collision: vec![piece.clone()],
+                        surface: vec![piece],
+                    });
+                }
+                continue;
+            }
             if let Some(axis) = body.unmarked_axis {
                 centers.push((parts.len(), V::from_array(axis)));
             }
@@ -109,8 +218,8 @@ impl Definition {
                 let t = LayerTurn {
                     pivot: V::from_array(layer.pivot),
                     axis: V::from_array(layer.axis),
-                    min: layer.min,
-                    max: layer.max,
+                    min: layer.min.unwrap_or(f64::NEG_INFINITY),
+                    max: layer.max.unwrap_or(f64::INFINITY),
                     angle: angle.to_radians(),
                 };
                 if name.trim().is_empty() || moves.insert(name, t).is_some() {

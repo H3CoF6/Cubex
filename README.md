@@ -43,9 +43,9 @@ cargo run -q -p cubex-twistylab --example play -- --geometry --solved R u "R'" "
 
 第一步 `R` 会跨过连体块。完成 `u` 后，`R'` 和 `R2'` 起转就会碰到另一块，`R2` 能转过去。输出的接触角使用度数。模型保留外层方格的完整尺寸，收窄了内层碰撞体以预留转动空间。分享码没有实物倒角和装配间隙，接触角只适用于这个模型。
 
-## pCubes 连体魔方
+## pCubes 几何导入
 
-使用 `--geometry` 把支持的 `Cubic_Bandaged` 模型写入目录条目的 `definition` 字段。下列命令依次生成目录、批量检查试转和逆转、在 B1 上试转。
+使用 `--geometry` 把支持的连体魔方和平面切割模型写入目录条目的 `definition` 字段。下列命令依次生成目录、批量检查试转和逆转、在 B1 上试转。
 
 ```sh
 python3 -B tools/import_pcubes.py ../pCubes/Puzzles --geometry > catalog.json
@@ -57,4 +57,22 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。
 
-独立的 `definition` JSON 也可以交给 `cubex_format::load`。版本 1 的 `parts` 为刚体列表，每个刚体用 `surface` 指定一组长方体，可分别提供 `logical` 和 `collision` 覆盖默认选层体积和碰撞体。每个长方体用 `min`、`max` 表示两个对角，`stickers` 按 +X、−X、+Y、−Y、+Z、−Z 排列，裸面填 null。`turns` 中每项指定轴 `axis`、轴上一点 `pivot`（默认原点）、沿单位轴的选层区间 `min` 到 `max` 和记号到右手有向角度的映射 `degrees`。
+平面切割模型支持单个 `Part` 或从相邻的 `Figures` 目录读取模板。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
+
+支持固定轴、偏心轴、逐层转角、固定层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。随动轴、跳转角、隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。复原判定沿用 Cubex 的刚体位置和朝向规则。
+
+平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb.xml" A0L1 A1L1 "A1L1'" "A0L1'"
+```
+
+## Cubex 几何定义
+
+独立的 `definition` JSON 也可以交给 `cubex_format::load`。版本 1 的 `parts` 为刚体列表，每个刚体用 `surface` 指定一组长方体或凸多面体，可分别提供 `logical` 和 `collision` 覆盖默认选层体积和碰撞体。每个长方体用 `min`、`max` 表示两个对角，`stickers` 按 +X、−X、+Y、−Y、+Z、−Z 排列，裸面填 null。`turns` 中每项指定轴 `axis`、轴上一点 `pivot`（默认原点）、沿单位轴的选层区间 `min` 到 `max` 和记号到右手有向角度的映射 `degrees`。
+
+凸多面体用 `vertices` 列出坐标，`faces` 为每个面沿边界排列的顶点下标，从零开始。`stickers` 按面顺序给出，可省略。加载时检查封闭性、平面性和凸性，自动将法线朝外。转层范围的 `min` 或 `max` 填 `null` 表示这一侧无界。
+
+在只有一个实体的 `surface` 上可以添加 `cuts`，每次切割作用于此前保留的所有块。平面由 `normal` 和 `point`（默认原点）确定。`keep` 默认为 `both`，也可用 `positive` 保留法线指向的一侧，或用 `negative` 保留另一侧。切割的 `stickers` 按负侧、正侧分别设置新截面的贴纸，默认裸面。相切不产生新面。`remove_bare: true` 会在所有切割结束后移除无贴纸块。每块独立转动，切割前的实体不能同时指定 `logical`、`collision` 或 `unmarked_axis`。
+
+[四面体示例](crates/cubex-format/tests/cuts.rs) 演示了斜切、截面着色和绕体对角线转动。运行 `python3 -B -m unittest discover -s tools` 检查迁移器。

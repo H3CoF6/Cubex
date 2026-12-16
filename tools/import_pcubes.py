@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 def catalog(directory, geometry=False):
     if geometry:
         from pcubes_geometry import bandaged, Unsupported
+        from pcubes_planes import planar
     puzzles = []
     skipped = []
     errors = []
@@ -45,6 +46,8 @@ def catalog(directory, geometry=False):
                 definition = bandaged(root)
                 if definition:
                     record["definition"] = definition
+                elif result := planar(root, directory.parent / "Figures"):
+                    record["definition"], record["palette"] = result
             except Unsupported as error:
                 record["geometry_skip"] = str(error)
         puzzles.append(record)
@@ -54,7 +57,7 @@ def catalog(directory, geometry=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="pCubes Puzzles directory")
-    parser.add_argument("--geometry", action="store_true", help="include supported bandaged cube models")
+    parser.add_argument("--geometry", action="store_true", help="include supported bandaged and plane-cut models")
     args = parser.parse_args()
     try:
         result = catalog(args.directory, args.geometry)

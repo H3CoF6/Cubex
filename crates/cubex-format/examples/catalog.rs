@@ -43,18 +43,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let mut count = 0;
         let mut reversed = 0;
+        let mut invalid = 0;
         for entry in catalog.puzzles {
             let Some(definition) = entry.definition else {
                 continue;
             };
             let candidates: Vec<_> = definition
                 .move_names()
-                .filter(|s| !s.ends_with(['2', '\'']))
+                .filter(|s| !s.ends_with('\''))
                 .map(str::to_owned)
                 .collect();
-            let puzzle = definition
-                .build()
-                .map_err(|e| format!("{}: {e}", entry.source))?;
+            let puzzle = match definition.build() {
+                Ok(puzzle) => puzzle,
+                Err(e) => {
+                    eprintln!("{}: {e}", entry.source);
+                    invalid += 1;
+                    continue;
+                }
+            };
             count += 1;
             let mut moved = false;
             for face in candidates {
@@ -75,6 +81,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!("{count} models loaded, {reversed} round trips");
+        if invalid > 0 {
+            return Err(format!("{invalid} invalid models").into());
+        }
     }
     Ok(())
 }

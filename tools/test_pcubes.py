@@ -1,0 +1,86 @@
+import math
+from pathlib import Path
+import unittest
+from xml.etree import ElementTree as ET
+
+from pcubes_expr import Environment, Unsupported
+from pcubes_planes import planar
+
+
+class Expressions(unittest.TestCase):
+    def test_levels_and_arrays(self):
+        env = Environment()
+        env.script("""
+            W := sqrt(2); // comment
+            if not VarExists('w') then W := 4;
+            for i := 0 to 2 do begin
+                v[2*i] := W * cos(Pi/4*i);
+                v[2*i+1] := sin(Pi/2*i);
+            end;
+        """)
+        self.assertAlmostEqual(env.scalar("V[1+1]"), 1)
+        self.assertAlmostEqual(env.scalar("arctan2(v[3], -1)"), math.pi*3/4)
+        self.assertEqual(env.scalar("-2^3^2 + 7 div 3 + 5 mod 2"), -61)
+
+    def test_rejects_unknown_syntax_and_unbounded_work(self):
+        for script in ["x := unknown;", "x := 1; run();", "x := 2 garbage;",
+                       "for i := 0 to 999999 do x := i;", r"include '..\test.inc';"]:
+            with self.subTest(script=script), self.assertRaises(Unsupported):
+                Environment().script(script)
+
+
+PUZZLE = """
+<xml>
+  <Script>D := 1/4; c := 'ff0000';</Script>
+  <Axes PlaneDistances="D;-D;D" TurningAngles="Pi/3;Pi;Pi/2" FixedLayers="1">
+    <Axis NormVector="0;0;2" BaseVector="0;1;D" />
+  </Axes>
+  <Figure>
+    <Part>
+      <Vertices>
+        <Add Vector="1;1;1"/><Add Vector="-1;-1;1"/>
+        <Add Vector="-1;1;-1"/><Add Vector="1;-1;-1"/>
+        <Add Vector="9;9;9"/>
+      </Vertices>
+      <Faces>
+        <Face Color="c" VertexIndexes="0;1;2"/>
+        <Face Color="C" VertexIndexes="0;1;3"/>
+        <Face VertexIndexes="0;2;3"/>
+        <Face VertexIndexes="1;2;3"/>
+      </Faces>
+    </Part>
+    <Split Axis="0" From="1" Color1="c" Color2="0000ff"/>
+    <Cut Axis="0" To="2" />
+    <Cut Color="ffffff"><Plane NormVector="0;1;0" NormDistance="-D"/></Cut>
+    <SplitByAxes/>
+  </Figure>
+</xml>
+"""
+
+
+class PlaneImport(unittest.TestCase):
+    def test_axis_units_indices_and_signs(self):
+        definition, colors = planar(ET.fromstring(PUZZLE), Path("."))
+        self.assertEqual(colors, ["FF0000", "0000FF", "FFFFFF"])
+        body = definition["parts"][0]
+        self.assertEqual(len(body["surface"][0]["vertices"]), 4)
+        first, second = definition["turns"]
+        self.assertAlmostEqual(first["degrees"]["A0L0"], -60)
+        self.assertEqual(first["pivot"], [0, 0.25, -1])
+        self.assertEqual(first["max"], -0.25)
+        self.assertEqual(second["degrees"]["A0L2'"], 90)
+        split, upper, clip, low, high = body["cuts"]
+        self.assertEqual(split["stickers"], [1, 0])
+        self.assertEqual(low["point"], [0, 0, -1])
+        self.assertEqual(high["point"], [0, 0.5, -1])
+        self.assertEqual(upper["keep"], "negative")
+        self.assertEqual(clip["keep"], "positive")
+        self.assertEqual(clip["point"], [0, 0, 0.25])
+
+    def test_refuses_partial_translations(self):
+        for xml in [PUZZLE.replace("FixedLayers", "TurnAxesWithLayer"),
+                    PUZZLE.replace("<SplitByAxes/>", "<HideAll/>"),
+                    PUZZLE.replace('From="1"', 'From="0"'),
+                    PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '')]:
+            with self.assertRaises(Unsupported):
+                planar(ET.fromstring(xml), Path("."))

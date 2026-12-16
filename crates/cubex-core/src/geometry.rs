@@ -33,7 +33,83 @@ impl Solid {
         )
     }
 
+    /// Build a closed convex mesh from zero-based polygon loops. Input winding
+    /// may vary. Faces must be planar with their corners in boundary order.
+    pub fn convex(
+        vertices: &[V],
+        polygons: impl IntoIterator<Item = (Vec<usize>, Option<usize>)>,
+    ) -> Result<Self, &'static str> {
+        use std::collections::HashSet;
+        const EPS: f64 = 1e-9;
+        if vertices.len() < 4 || vertices.iter().any(|p| !p.is_finite()) {
+            return Err("invalid convex vertices");
+        }
+        for (i, p) in vertices.iter().enumerate() {
+            if vertices[..i].iter().any(|q| p.distance(*q) <= EPS) {
+                return Err("duplicate convex vertex");
+            }
+        }
+        let center = vertices.iter().sum::<V>() / vertices.len() as f64;
+        let mut faces = Vec::new();
+        let mut edges = HashSet::new();
+        let mut used = vec![false; vertices.len()];
+        for (mut ids, sticker) in polygons {
+            if ids.len() < 3
+                || ids.iter().any(|&i| i >= vertices.len())
+                || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+            {
+                return Err("invalid face indices");
+            }
+            let a = vertices[ids[0]];
+            let area = ids[1..]
+                .windows(2)
+                .map(|pair| (vertices[pair[0]] - a).cross(vertices[pair[1]] - a))
+                .sum::<V>();
+            let mut n = area.try_normalize().ok_or("degenerate face")?;
+            if n.dot(center - a) > 0. {
+                ids.reverse();
+                n = -n;
+            }
+            if !n.is_normalized()
+                || !center.is_finite()
+                || n.dot(a - center) <= EPS
+                || ids.iter().any(|&i| n.dot(vertices[i] - a).abs() > EPS)
+                || vertices.iter().any(|&v| n.dot(v - a) > EPS)
+            {
+                return Err("flat, non-planar or non-convex mesh");
+            }
+            for (&i, &j) in ids.iter().zip(ids.iter().cycle().skip(1)) {
+                // A turn-sign test alone accepts self-crossing star polygons.
+                let inward = n.cross((vertices[j] - vertices[i]).normalize());
+                if ids
+                    .iter()
+                    .any(|&k| inward.dot(vertices[k] - vertices[i]) < -EPS)
+                {
+                    return Err("invalid convex face boundary");
+                }
+                if !edges.insert((i, j)) {
+                    return Err("duplicate directed edge");
+                }
+                used[i] = true;
+            }
+            faces.push(Face {
+                normal: n,
+                vertices: ids.into_iter().map(|i| vertices[i]).collect(),
+                sticker,
+            });
+        }
+        if used.contains(&false)
+            || vertices.len() + faces.len() != edges.len() / 2 + 2
+            || edges.iter().any(|&(i, j)| !edges.contains(&(j, i)))
+        {
+            return Err("convex mesh must be closed");
+        }
+        Ok(Self(faces))
+    }
+
     /// Plane through `point` with a nonzero normal. Tangency does not split a solid.
+    /// On a split, the negative half precedes the positive half and each
+    /// half has its new cap last.
     pub fn split(self, point: V, normal: V) -> Vec<Self> {
         const EPS: f64 = 1e-9;
         let n = normal.normalize();

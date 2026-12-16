@@ -2,9 +2,7 @@
 from itertools import product
 import re
 
-
-class Unsupported(ValueError):
-    pass
+from pcubes_expr import Unsupported
 
 
 def bandaged(root):
