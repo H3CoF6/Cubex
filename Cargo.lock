@@ -394,6 +394,8 @@ dependencies = [
  "eframe",
  "fastrand",
  "glam",
+ "serde",
+ "serde_json",
  "tiny-skia",
 ]
 

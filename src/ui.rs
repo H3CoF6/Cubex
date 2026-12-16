@@ -1,298 +1,527 @@
 use super::*;
 use egui::{Color32 as C, *};
+use icons::Icon;
 use scene::Scene;
 use std::f64::consts::FRAC_PI_2;
 
-const INK: C = C::from_rgb(26, 37, 61);
-const GRAY: C = C::from_rgb(100, 115, 141);
-const LINE: C = C::from_rgb(222, 228, 239);
-const BLUE: C = C::from_rgb(58, 94, 229);
-const SOFT: C = C::from_rgb(234, 240, 255);
-const PAPER: C = C::from_rgb(245, 248, 253);
+const SIDEBAR_COLLAPSED: f32 = 60.;
+const SIDEBAR_EXPANDED: f32 = 216.;
+const PANEL_WIDTH: f32 = 268.;
 
-pub fn fonts(ctx: &Context) {
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: C,
+    pub surface: C,
+    pub field: C,
+    pub hover: C,
+    pub ink: C,
+    pub muted: C,
+    pub faint: C,
+    pub line: C,
+    pub line_strong: C,
+    pub accent: C,
+    pub accent_hover: C,
+    pub on_accent: C,
+}
+
+impl Palette {
+    fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                bg: C::from_rgb(17, 19, 24),
+                surface: C::from_rgb(23, 26, 32),
+                field: C::from_rgb(30, 34, 42),
+                hover: C::from_rgb(35, 40, 51),
+                ink: C::from_rgb(236, 239, 244),
+                muted: C::from_rgb(139, 148, 163),
+                faint: C::from_rgb(94, 103, 118),
+                line: C::from_rgb(39, 44, 54),
+                line_strong: C::from_rgb(58, 65, 79),
+                accent: C::from_rgb(88, 116, 240),
+                accent_hover: C::from_rgb(108, 134, 246),
+                on_accent: C::WHITE,
+            }
+        } else {
+            Self {
+                bg: C::from_rgb(244, 245, 247),
+                surface: C::WHITE,
+                field: C::from_rgb(246, 247, 249),
+                hover: C::from_rgb(240, 242, 245),
+                ink: C::from_rgb(26, 29, 38),
+                muted: C::from_rgb(107, 114, 128),
+                faint: C::from_rgb(156, 163, 175),
+                line: C::from_rgb(228, 231, 236),
+                line_strong: C::from_rgb(207, 212, 221),
+                accent: C::from_rgb(58, 94, 229),
+                accent_hover: C::from_rgb(46, 76, 196),
+                on_accent: C::WHITE,
+            }
+        }
+    }
+}
+
+fn with_alpha(c: C, a: u8) -> C {
+    C::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as u16 * a as u16) / 255) as u8)
+}
+
+fn fade(c: C, k: f32) -> C {
+    with_alpha(c, (k.clamp(0., 1.) * 255.) as u8)
+}
+
+fn label(p: &Painter, at: Pos2, a: Align2, s: impl ToString, size: f32, c: C) {
+    p.text(at, a, s, FontId::proportional(size), c);
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+pub fn init(ctx: &Context) {
+    fonts(ctx);
+    apply_theme(ctx, false);
+}
+
+fn fonts(ctx: &Context) {
     let mut defs = FontDefinitions::default();
     defs.font_data.insert(
         "cubex-cn".into(),
         FontData::from_static(include_bytes!("../assets/cubex-cn.otf")).into(),
     );
-    defs.families
-        .get_mut(&FontFamily::Proportional)
-        .unwrap()
-        .push("cubex-cn".into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        defs.families
+            .get_mut(&family)
+            .unwrap()
+            .push("cubex-cn".into());
+    }
     ctx.set_fonts(defs);
-    ctx.set_visuals(Visuals::light());
 }
-fn label(p: &Painter, at: Pos2, a: Align2, s: impl ToString, size: f32, c: C) {
-    p.text(at, a, s, FontId::proportional(size), c);
-}
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::from_min_size(pos2(x, y), vec2(w, h))
-}
-fn box_at(p: &Painter, r: Rect, radius: u8, c: C, border: C) {
-    p.rect(
-        r,
-        radius,
-        c,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-}
-fn logo(p: &Painter, at: Pos2) {
-    let point = |x: f32, y: f32| at + vec2(x, y);
-    for (color, pts) in [
-        (
-            C::from_rgb(116, 161, 255),
-            [(0., -16.), (15., -8.), (0., 0.), (-15., -8.)],
-        ),
-        (BLUE, [(-15., -6.), (-1., 1.5), (-1., 17.), (-15., 9.)]),
-        (
-            C::from_rgb(34, 55, 153),
-            [(1., 1.5), (15., -6.), (15., 9.), (1., 17.)],
-        ),
+
+pub fn apply_theme(ctx: &Context, dark: bool) {
+    let p = Palette::new(dark);
+    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    v.panel_fill = p.bg;
+    v.window_fill = p.surface;
+    v.extreme_bg_color = p.field;
+    v.faint_bg_color = p.field;
+    v.code_bg_color = p.field;
+    v.override_text_color = Some(p.ink);
+    v.hyperlink_color = p.accent;
+    v.selection.bg_fill = with_alpha(p.accent, 70);
+    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    v.window_stroke = Stroke::new(1.0_f32, p.line);
+    v.window_corner_radius = CornerRadius::same(4);
+    v.menu_corner_radius = CornerRadius::same(4);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.muted);
+    v.widgets.inactive.bg_fill = p.field;
+    v.widgets.inactive.weak_bg_fill = p.field;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.line);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    v.widgets.hovered.bg_fill = p.hover;
+    v.widgets.hovered.weak_bg_fill = p.surface;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.line_strong);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    v.widgets.active.bg_fill = p.hover;
+    v.widgets.active.weak_bg_fill = p.hover;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    v.widgets.open.bg_fill = p.field;
+    v.widgets.open.weak_bg_fill = p.field;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.line);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
     ] {
-        p.add(Shape::convex_polygon(
-            pts.map(|(x, y)| point(x, y)).to_vec(),
-            color,
-            Stroke::NONE,
-        ));
+        w.corner_radius = CornerRadius::same(4);
+        w.expansion = 0.;
     }
+    ctx.set_visuals(v);
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = vec2(8., 8.);
+    style.spacing.button_padding = vec2(12., 6.);
+    style.spacing.interact_size.y = 32.;
+    style.spacing.scroll.bar_width = 6.;
+    ctx.set_style(style);
 }
-fn glyph(p: &Painter, at: Pos2, kind: &str, c: C) {
-    let line = |points: &[(f32, f32)]| {
-        p.add(Shape::line(
-            points.iter().map(|&(x, y)| at + vec2(x, y)).collect(),
-            Stroke::new(1.7_f32, c),
-        ));
-    };
-    match kind {
-        "导出 PNG" => {
-            line(&[(0., -8.), (0., 3.)]);
-            line(&[(-4., -1.), (0., 3.), (4., -1.)]);
-            line(&[(-7., 2.), (-7., 7.), (7., 7.), (7., 2.)]);
-        }
-        "打乱" => {
-            line(&[(-8., 5.), (-5., 5.), (4., -5.), (8., -5.)]);
-            line(&[(-8., -5.), (-5., -5.), (-2., -2.)]);
-            line(&[(2., 2.), (5., 5.), (8., 5.)]);
-            for y in [-5., 5.] {
-                line(&[(5., y - 3.), (8., y), (5., y + 3.)]);
-            }
-        }
-        "撤销" | "重做" => {
-            let a = if kind == "撤销" { 1. } else { -1. };
-            line(&[
-                (7. * a, 6.),
-                (7. * a, 1.),
-                (5. * a, -2.),
-                (2. * a, -3.),
-                (-7. * a, -3.),
-            ]);
-            line(&[(-2. * a, -8.), (-7. * a, -3.), (-2. * a, 2.)]);
-        }
-        _ => {
-            let pts: Vec<_> = (0..25)
-                .map(|i| {
-                    let angle = -2.8 + i as f32 * 0.22;
-                    (7. * angle.cos(), 7. * angle.sin())
-                })
-                .collect();
-            line(&pts);
-            line(&[(-7., -8.), (-7., -2.), (-1., -2.)]);
-        }
-    }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    Primary,
+    Secondary,
 }
-fn button(ui: &mut Ui, r: Rect, s: &str, primary: bool, enabled: bool) -> bool {
-    let response = ui.interact(
-        r,
-        ui.id().with((r.min.x as i32, r.min.y as i32)),
-        Sense::click(),
-    );
-    let hovered = enabled && response.hovered();
-    let (bg, fg) = if !enabled {
-        (PAPER, C::from_gray(163))
-    } else if primary {
-        (
-            if hovered {
-                C::from_rgb(41, 73, 197)
+
+fn paint_button(
+    ui: &Ui,
+    resp: &Response,
+    r: Rect,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    enabled: bool,
+    pal: &Palette,
+) {
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let (bg, fg, border) = match kind {
+        BtnKind::Primary => {
+            let bg = if !enabled {
+                with_alpha(pal.accent, 80)
+            } else if pressed || hovered {
+                pal.accent_hover
             } else {
-                BLUE
-            },
-            C::WHITE,
-        )
-    } else if hovered {
-        (SOFT, BLUE)
-    } else {
-        (C::WHITE, INK)
+                pal.accent
+            };
+            let fg = if enabled {
+                pal.on_accent
+            } else {
+                fade(pal.on_accent, 0.6)
+            };
+            (bg, fg, C::TRANSPARENT)
+        }
+        BtnKind::Secondary => {
+            let bg = if !enabled {
+                pal.field
+            } else if hovered {
+                pal.hover
+            } else {
+                pal.surface
+            };
+            let border = if !enabled {
+                pal.line
+            } else if hovered {
+                pal.line_strong
+            } else {
+                pal.line
+            };
+            (bg, if enabled { pal.ink } else { pal.faint }, border)
+        }
     };
     let p = ui.painter();
-    box_at(p, r, 9, bg, if primary { bg } else { LINE });
-    let icon = matches!(
-        s,
-        "导出 PNG" | "打乱" | "复原" | "撤销" | "重做" | "视角归位"
-    );
-    if icon {
-        glyph(
+    if bg != C::TRANSPARENT {
+        p.rect_filled(r, 4, bg);
+    }
+    if border != C::TRANSPARENT {
+        p.rect_stroke(r, 4, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    }
+    let font = FontId::proportional(13.5);
+    let text_w = p.layout_no_wrap(text.to_string(), font.clone(), fg).size().x;
+    let icon_size = 15.;
+    let gap = if icon.is_some() { 7. } else { 0. };
+    let total = text_w + if icon.is_some() { icon_size + gap } else { 0. };
+    let start = r.center().x - total / 2.;
+    if let Some(ic) = icon {
+        icons::draw(
             p,
-            r.center()
-                - vec2(
-                    if s == "导出 PNG" {
-                        35.
-                    } else if s == "视角归位" {
-                        31.
-                    } else {
-                        21.
-                    },
-                    0.,
-                ),
-            s,
+            ic,
+            pos2(start + icon_size / 2., r.center().y),
+            icon_size,
             fg,
         );
     }
-    label(
-        p,
-        r.center() + vec2(if icon { 12. } else { 0. }, -1.),
-        Align2::CENTER_CENTER,
-        s,
-        if icon { 14. } else { 17. },
+    p.text(
+        pos2(
+            start + if icon.is_some() { icon_size + gap } else { 0. },
+            r.center().y - 0.5,
+        ),
+        Align2::LEFT_CENTER,
+        text,
+        font,
         fg,
     );
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    enabled && response.clicked()
+}
+
+fn button_at(
+    ui: &mut Ui,
+    r: Rect,
+    id: Id,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    enabled: bool,
+    pal: &Palette,
+) -> Response {
+    let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
+    paint_button(ui, &resp, r, text, icon, kind, enabled, pal);
+    resp
+}
+
+fn custom_button(
+    ui: &mut Ui,
+    size: Vec2,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    enabled: bool,
+    pal: &Palette,
+) -> Response {
+    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    paint_button(ui, &resp, r, text, icon, kind, enabled, pal);
+    resp
+}
+
+fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Palette) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(28., 28.), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, 4, pal.hover);
+    }
+    icons::draw(
+        p,
+        icon,
+        r.center(),
+        15.,
+        if resp.hovered() { pal.ink } else { pal.muted },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tip).clicked()
+}
+
+fn format_time(t: f64) -> String {
+    let t = t.max(0.);
+    if t >= 60. {
+        let m = (t / 60.).floor() as u64;
+        let s = t - m as f64 * 60.;
+        format!("{m}:{s:05.2}")
+    } else {
+        format!("{t:.2}")
+    }
+}
+
+fn reasoning_name(value: &str) -> &str {
+    match value {
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "minimal" => "最低",
+        other => other,
+    }
+}
+
+fn nav_item(
+    ui: &mut Ui,
+    p: &Painter,
+    pal: &Palette,
+    left: f32,
+    width: f32,
+    y: f32,
+    icon: Icon,
+    name: &str,
+    active: bool,
+    reveal: f32,
+    id: &'static str,
+) -> Response {
+    let r = Rect::from_min_size(pos2(left + 10., y), vec2((width - 20.).max(0.), 40.));
+    let resp = ui.interact(r, ui.make_persistent_id(id), Sense::click());
+    if active {
+        p.rect_filled(r, 4, with_alpha(pal.accent, 26));
+    } else if resp.hovered() {
+        p.rect_filled(r, 4, pal.hover);
+    }
+    let (fg, ic) = if active {
+        (pal.accent, pal.accent)
+    } else if resp.hovered() {
+        (pal.ink, pal.ink)
+    } else {
+        (pal.ink, pal.muted)
+    };
+    icons::draw(p, icon, pos2(left + 30., r.center().y), 18., ic);
+    if reveal > 0.01 {
+        label(
+            p,
+            pos2(left + 52., r.center().y - 0.5),
+            Align2::LEFT_CENTER,
+            name,
+            14.,
+            fade(fg, reveal),
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 impl Cubex {
-    fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(r, 0, C::WHITE);
-        p.vline(r.left(), r.y_range(), Stroke::new(1.0_f32, LINE));
-        let x = r.left() + 22.;
-        let w = r.width() - 44.;
-        let y = r.top() + 24.;
-        let pair = |y: f32, i: f32| rect(x + i * (w + 10.) / 2., y, (w - 10.) / 2., 40.);
-        if button(ui, pair(y, 0.), "打乱", true, true) {
-            self.scramble()
+    fn palette(&self) -> Palette {
+        Palette::new(self.dark)
+    }
+
+    fn sidebar_width(&self) -> f32 {
+        let t = self.sidebar_t.clamp(0., 1.);
+        let e = t * t * (3. - 2. * t);
+        SIDEBAR_COLLAPSED + (SIDEBAR_EXPANDED - SIDEBAR_COLLAPSED) * e
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, bounds: Rect) {
+        let pal = self.palette();
+        let w = self.sidebar_width();
+        let r = Rect::from_min_size(bounds.min, vec2(w, bounds.height()));
+        let raw = ui.painter();
+        raw.rect_filled(r, 0, pal.surface);
+        raw.vline(r.right() - 0.5, bounds.y_range(), Stroke::new(1.0_f32, pal.line));
+        let p = raw.with_clip_rect(r);
+        let reveal = ((w - 134.) / 50.).clamp(0., 1.);
+        let logo_alpha = ((w - 64.) / 22.).clamp(0., 1.);
+
+        let header_cy = r.top() + 30.;
+        if logo_alpha > 0.01 {
+            icons::draw(
+                &p,
+                Icon::Cube,
+                pos2(r.left() + 22., header_cy),
+                22.,
+                fade(pal.accent, logo_alpha),
+            );
         }
-        if button(ui, pair(y, 1.), "复原", false, true) {
-            self.reset()
-        }
-        let y = y + 81.;
-        label(&p, pos2(x, y), Align2::LEFT_CENTER, "转动面", 16., INK);
-        label(
-            &p,
-            pos2(x + w, y),
-            Align2::RIGHT_CENTER,
-            "Shift  逆转",
-            13.,
-            GRAY,
-        );
-        let pitch = (w + 6.) / 6.;
-        for (i, name) in ["R", "L", "U", "D", "F", "B"].iter().enumerate() {
-            let left = x + i as f32 * pitch;
-            for row in 0..2 {
-                let s = format!("{}{}", name, if row == 0 { "" } else { "'" });
-                let b = rect(left, y + 21. + row as f32 * 45., pitch - 6., 39.);
-                if button(ui, b, &s, false, true) {
-                    self.queue
-                        .push_back(Command::Move(Turn::parse(&s).unwrap()));
-                }
-            }
-        }
-        let y = y + 133.;
-        p.hline(x..=x + w, y, Stroke::new(1.0_f32, LINE));
-        label(
-            &p,
-            pos2(x, y + 31.),
-            Align2::LEFT_CENTER,
-            "转动记录",
-            16.,
-            INK,
-        );
-        label(
-            &p,
-            pos2(x + w, y + 31.),
-            Align2::RIGHT_CENTER,
-            format!("{} 步", self.moves.len()),
-            14.,
-            BLUE,
-        );
-        let bottom = r.bottom() - 64.;
-        let area = Rect::from_min_max(pos2(x, y + 57.), pos2(x + w, bottom - 16.));
-        if self.moves.is_empty() {
-            let at = area.center() - vec2(0., 21.);
-            for i in 0..3 {
-                box_at(
-                    &p,
-                    Rect::from_center_size(at + vec2((i - 1) as f32 * 23., 0.), vec2(18., 22.)),
-                    5,
-                    PAPER,
-                    LINE,
-                );
-            }
+        if reveal > 0.01 {
             label(
                 &p,
-                at + vec2(0., 36.),
-                Align2::CENTER_CENTER,
-                "转动魔方后，步骤会显示在这里",
-                13.,
-                GRAY,
+                pos2(r.left() + 44., header_cy),
+                Align2::LEFT_CENTER,
+                "Cubex",
+                18.,
+                fade(pal.ink, reveal),
             );
-        } else {
-            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-                ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .max_height(area.height())
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(6., 7.);
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, t) in self.moves.iter().enumerate() {
-                                let active = i + 1 == self.moves.len();
-                                let (b, _) =
-                                    ui.allocate_exact_size(vec2(pitch - 7., 31.), Sense::hover());
-                                ui.painter()
-                                    .rect_filled(b, 6, if active { SOFT } else { PAPER });
-                                label(
-                                    ui.painter(),
-                                    b.center(),
-                                    Align2::CENTER_CENTER,
-                                    t,
-                                    15.,
-                                    if active { BLUE } else { INK },
-                                );
-                            }
-                        });
-                    });
-            });
         }
-        if button(ui, pair(bottom, 0.), "撤销", false, !self.moves.is_empty()) {
-            self.queue.push_back(Command::Undo);
+        let toggle_r = Rect::from_min_size(pos2(r.right() - 42., header_cy - 15.), vec2(30., 30.));
+        let toggle = ui.interact(toggle_r, ui.make_persistent_id("sidebar_toggle"), Sense::click());
+        if toggle.hovered() {
+            p.rect_filled(toggle_r, 4, pal.hover);
         }
-        if button(ui, pair(bottom, 1.), "重做", false, !self.undone.is_empty()) {
-            self.queue.push_back(Command::Redo);
+        icons::draw(
+            &p,
+            if self.sidebar_open {
+                Icon::ChevronLeft
+            } else {
+                Icon::ChevronRight
+            },
+            toggle_r.center(),
+            16.,
+            if toggle.hovered() { pal.ink } else { pal.muted },
+        );
+        if toggle.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if toggle.clicked() {
+            self.sidebar_open = !self.sidebar_open;
+        }
+        toggle.on_hover_text(if self.sidebar_open { "收起侧栏" } else { "展开侧栏" });
+
+        let navs = [
+            (Page::Simulator, "魔方模拟", Icon::Cube, "nav_sim"),
+            (Page::Agent, "Agent 模式", Icon::Bot, "nav_agent"),
+            (Page::Race, "多 Agent 竞速", Icon::Flag, "nav_race"),
+        ];
+        let mut y = r.top() + 76.;
+        for (page, name, icon, id) in navs {
+            let resp = nav_item(
+                ui,
+                &p,
+                &pal,
+                r.left(),
+                w,
+                y,
+                icon,
+                name,
+                self.page == page,
+                reveal,
+                id,
+            );
+            if resp.clicked() {
+                self.page = page;
+            }
+            if w < 120. {
+                resp.on_hover_text(name);
+            }
+            y += 44.;
+        }
+
+        let item_h = 40.;
+        let theme_y = r.bottom() - 12. - item_h * 2. - 4.;
+        let settings_y = r.bottom() - 12. - item_h;
+        let div_y = theme_y - 14.;
+        p.hline(
+            r.left() + 14. ..= (r.right() - 14.).max(r.left() + 14.),
+            div_y,
+            Stroke::new(1.0_f32, pal.line),
+        );
+        let theme_name = if self.dark { "深色模式" } else { "浅色模式" };
+        let theme_resp = nav_item(
+            ui,
+            &p,
+            &pal,
+            r.left(),
+            w,
+            theme_y,
+            if self.dark { Icon::Moon } else { Icon::Sun },
+            theme_name,
+            false,
+            reveal,
+            "nav_theme",
+        );
+        if theme_resp.clicked() {
+            self.dark = !self.dark;
+            apply_theme(ui.ctx(), self.dark);
+        }
+        if w < 120. {
+            theme_resp.on_hover_text("切换深浅模式");
+        }
+        let settings_resp = nav_item(
+            ui,
+            &p,
+            &pal,
+            r.left(),
+            w,
+            settings_y,
+            Icon::Gear,
+            "设置",
+            self.page == Page::Settings,
+            reveal,
+            "nav_settings",
+        );
+        if settings_resp.clicked() {
+            self.page = Page::Settings;
+        }
+        if w < 120. {
+            settings_resp.on_hover_text("设置");
         }
     }
 
-    fn viewport(&mut self, ui: &mut Ui, r: Rect, now: f64) {
-        let p = ui.painter().with_clip_rect(r);
-        let area = Rect::from_min_max(r.min + vec2(0., 9.), r.max - vec2(0., 98.));
-        let center = area.center() + vec2(0., 10.);
-        let stage = p.with_clip_rect(area);
-        let parts = self.session.observe();
-        if area.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or(Pos2::ZERO))) {
-            self.cam.zoom *= ui.input(|i| (i.smooth_scroll_delta.y * 0.0025).exp());
+    fn stage(&mut self, ui: &mut Ui, r: Rect, now: f64) {
+        if r.width() <= 1. || r.height() <= 1. {
+            return;
         }
-        self.cam.zoom = self.cam.zoom.clamp(0.55, 1.5);
-        let scale = (area.width() * 0.82).min(area.height()) / 5.94 * self.cam.zoom;
+        let pal = self.palette();
+        let p = ui.painter().with_clip_rect(r);
+        let center = r.center();
         let ptr = ui.input(|i| i.pointer.clone());
+        if ptr.hover_pos().is_some_and(|pos| r.contains(pos)) {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0. {
+                self.cam.zoom *= (scroll * 0.0025).exp();
+                self.cam.zoom = self.cam.zoom.clamp(0.55, 1.5);
+            }
+        }
+        let scale = r.width().min(r.height()) * 0.94 / 5.94 * self.cam.zoom;
+
         if let Some(pos) = ptr.interact_pos() {
-            if area.contains(pos)
+            if r.contains(pos)
                 && ptr.any_pressed()
                 && self.animation.is_none()
                 && self.drag.is_none()
+                && self.phase != Phase::Scrambling
             {
                 let hit = if ptr.primary_down() {
+                    let parts = self.session.observe();
                     Scene::new(&parts, self.cam, center, scale, None).pick(pos)
                 } else {
                     None
@@ -309,8 +538,8 @@ impl Cubex {
                     if delta.length() > 6. || d.locked.is_some() {
                         let (turn, tangent) =
                             *d.locked.get_or_insert_with(|| hit.drag(self.cam, delta));
-                        let angle =
-                            (delta.dot(tangent) / (scale * 1.25)).clamp(-1., 1.) as f64 * FRAC_PI_2;
+                        let angle = (delta.dot(tangent) / (scale * 1.25)).clamp(-1., 1.) as f64
+                            * FRAC_PI_2;
                         self.preview = Some((turn, angle));
                     }
                 } else {
@@ -318,7 +547,7 @@ impl Cubex {
                     d.start = pos;
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            } else if area.contains(pos) {
+            } else if r.contains(pos) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         }
@@ -331,164 +560,842 @@ impl Cubex {
             } else {
                 0
             };
-            self.animate(Command::Move(t), angle, now);
+            self.start_animation(t, angle, now, true);
         }
+
         for i in 0..18 {
             let a = 1. - i as f32 / 22.;
-            stage.add(Shape::ellipse_filled(
+            p.add(Shape::ellipse_filled(
                 center + vec2(0., scale * 2.37),
                 vec2(scale * 1.8 * a, scale * 0.23 * a),
-                C::from_black_alpha(2),
+                C::from_black_alpha(if self.dark { 10 } else { 3 }),
             ));
         }
-        Scene::new(&parts, self.cam, center, scale, self.preview).draw(&stage);
-        let solved = self.session.is_solved();
-        let (status, fg, bg) = if solved {
-            (
-                "已复原",
-                C::from_rgb(12, 138, 100),
-                C::from_rgb(221, 246, 237),
-            )
+        let parts = self.session.observe();
+        Scene::new(&parts, self.cam, center, scale, self.preview).draw(&p);
+
+        let spec = &CUBES[self.cube.min(CUBES.len() - 1)];
+        let status = if self.phase == Phase::Scrambling {
+            "打乱中"
+        } else if self.session.is_solved() {
+            "已复原"
         } else {
-            ("进行中", BLUE, SOFT)
+            "未复原"
         };
-        let badge = rect(r.left() + 24., r.top() + 20., 84., 30.);
-        p.rect_filled(badge, 15, bg);
-        p.circle_filled(badge.center() - vec2(26., 0.), 3.5, fg);
-        label(
-            &p,
-            badge.center() + vec2(7., -1.),
-            Align2::CENTER_CENTER,
-            status,
-            14.,
-            fg,
-        );
-        let at = pos2(r.right() - 54., r.top() + 55.);
+        label(&p, pos2(r.left() + 24., r.top() + 24.), Align2::LEFT_TOP, spec.name, 15., pal.ink);
+        label(&p, pos2(r.left() + 24., r.top() + 45.), Align2::LEFT_TOP, status, 12., pal.muted);
+
+        let at = pos2(r.right() - 46., r.top() + 44.);
         for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
             let v = self.cam.vector(glam::DVec3::AXES[i]);
-            let color = [scene::PALETTE[0], GRAY, C::from_rgb(15, 165, 119)][i];
-            p.line_segment([at, at + v * 27.], Stroke::new(1.8_f32, color));
-            label(&p, at + v * 39., Align2::CENTER_CENTER, name, 13., color);
+            p.line_segment(
+                [at, at + v * 22.],
+                Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),
+            );
+            label(&p, at + v * 34., Align2::CENTER_CENTER, name, 11.5, pal.muted);
         }
-        let x = r.center().x;
-        let y = r.bottom() - 87.;
-        if button(
-            ui,
-            rect(x - 125., y, 34., 34.),
-            "−",
-            false,
-            self.cam.zoom > 0.55,
-        ) {
-            self.cam.zoom = (self.cam.zoom - 0.1).max(0.55);
-        }
-        label(
-            &p,
-            pos2(x - 58., y + 17.),
-            Align2::CENTER_CENTER,
-            format!("{:.0}%", self.cam.zoom * 100.),
-            14.,
-            INK,
-        );
-        if button(
-            ui,
-            rect(x - 25., y, 34., 34.),
-            "+",
-            false,
-            self.cam.zoom < 1.5,
-        ) {
-            self.cam.zoom = (self.cam.zoom + 0.1).min(1.5);
-        }
-        if button(ui, rect(x + 21., y, 106., 34.), "视角归位", false, true) {
-            self.cam = Camera::default();
-        }
-        label(
-            &p,
-            pos2(x, r.bottom() - 26.),
-            Align2::CENTER_CENTER,
-            "拖动色块转层     ·     拖动空白处或右键旋转视角     ·     滚轮缩放",
-            13.,
-            GRAY,
-        );
     }
+
+    fn control_panel(&mut self, ui: &mut Ui, panel: Rect, now: f64) {
+        let pal = self.palette();
+        let raw = ui.painter().clone();
+        raw.rect_filled(panel, 0, pal.surface);
+        raw.vline(panel.left() + 0.5, panel.y_range(), Stroke::new(1.0_f32, pal.line));
+        let pad = 20.;
+        let x = panel.left() + pad;
+        let w = (panel.width() - pad * 2.).max(0.);
+        let y = panel.top() + 22.;
+
+        label(&raw, pos2(x, y), Align2::LEFT_TOP, "用时", 12., pal.muted);
+        raw.text(
+            pos2(x, y + 17.),
+            Align2::LEFT_TOP,
+            format_time(self.elapsed(now)),
+            FontId::monospace(30.),
+            pal.ink,
+        );
+        let stat_y = y + 59.;
+        label(&raw, pos2(x, stat_y), Align2::LEFT_CENTER, "步数", 13., pal.muted);
+        raw.text(
+            pos2(x + w, stat_y),
+            Align2::RIGHT_CENTER,
+            self.user_moves.len().to_string(),
+            FontId::proportional(15.),
+            pal.ink,
+        );
+        let div1 = stat_y + 22.;
+        raw.hline(x..=x + w, div1, Stroke::new(1.0_f32, pal.line));
+
+        let btn_y = div1 + 18.;
+        let scramble_r = rect(x, btn_y, w, 40.);
+        let scramble = button_at(
+            ui,
+            scramble_r,
+            ui.make_persistent_id("scramble_btn"),
+            "打乱",
+            Some(Icon::Shuffle),
+            BtnKind::Primary,
+            true,
+            &pal,
+        );
+        if scramble.clicked() {
+            self.scramble();
+        }
+        let reset_r = rect(x, btn_y + 48., w, 40.);
+        let reset = button_at(
+            ui,
+            reset_r,
+            ui.make_persistent_id("reset_btn"),
+            "复原",
+            Some(Icon::Reset),
+            BtnKind::Secondary,
+            true,
+            &pal,
+        );
+        if reset.clicked() {
+            self.solve_reset();
+        }
+
+        let div2 = btn_y + 48. + 40. + 18.;
+        raw.hline(x..=x + w, div2, Stroke::new(1.0_f32, pal.line));
+
+        let selector_h = 194.;
+        let selector_bottom = panel.bottom() - 14.;
+        let selector_top = selector_bottom - selector_h;
+        let selector_div = selector_top - 10.;
+        raw.hline(x..=x + w, selector_div, Stroke::new(1.0_f32, pal.line));
+
+        let region = Rect::from_min_max(pos2(x, div2 + 8.), pos2(x + w, selector_div - 8.));
+        if region.height() > 24. {
+            ui.scope_builder(UiBuilder::new().max_rect(region), |ui| {
+                ScrollArea::vertical()
+                    .id_salt("steps_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(4., 4.);
+                        if disclosure_header(
+                            ui,
+                            &pal,
+                            "打乱步骤",
+                            self.scramble_moves.len(),
+                            self.show_scramble,
+                        ) {
+                            self.show_scramble = !self.show_scramble;
+                        }
+                        if self.show_scramble {
+                            token_flow(ui, &pal, &self.scramble_moves, false);
+                            ui.add_space(4.);
+                        }
+                        if disclosure_header(
+                            ui,
+                            &pal,
+                            "我的步骤",
+                            self.user_moves.len(),
+                            self.show_moves,
+                        ) {
+                            self.show_moves = !self.show_moves;
+                        }
+                        if self.show_moves {
+                            token_flow(ui, &pal, &self.user_moves, true);
+                        }
+                    });
+            });
+        }
+
+        label(&raw, pos2(x, selector_top), Align2::LEFT_TOP, "魔方", 12., pal.muted);
+        let search_r = rect(x, selector_top + 20., w, 34.);
+        let search_id = ui.make_persistent_id("cube_search");
+        ui.put(
+            search_r,
+            TextEdit::singleline(&mut self.cube_query)
+                .id(search_id)
+                .hint_text("搜索魔方")
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(30, 8))
+                .font(FontId::proportional(13.)),
+        );
+        icons::draw(
+            &raw,
+            Icon::Search,
+            pos2(search_r.left() + 15., search_r.center().y),
+            14.,
+            pal.muted,
+        );
+        let list_r = Rect::from_min_max(
+            pos2(x, search_r.bottom() + 6.),
+            pos2(x + w, selector_bottom),
+        );
+        let q = self.cube_query.trim().to_lowercase();
+        let matches: Vec<usize> = CUBES
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                q.is_empty()
+                    || s.name.to_lowercase().contains(&q)
+                    || s.size.to_lowercase().contains(&q)
+                    || s.id.to_lowercase().contains(&q)
+                    || s.keywords.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if matches.is_empty() {
+            label(&raw, list_r.center(), Align2::CENTER_CENTER, "未找到魔方", 12.5, pal.muted);
+        } else {
+            let mut clicked = None;
+            let current = self.cube;
+            ui.scope_builder(UiBuilder::new().max_rect(list_r), |ui| {
+                ScrollArea::vertical()
+                    .id_salt("cube_list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(0., 2.);
+                        for &idx in &matches {
+                            let spec = &CUBES[idx];
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                            let painter = ui.painter();
+                            let selected = idx == current;
+                            if selected {
+                                painter.rect_filled(r, 4, with_alpha(pal.accent, 24));
+                            } else if resp.hovered() {
+                                painter.rect_filled(r, 4, pal.hover);
+                            }
+                            label(
+                                painter,
+                                pos2(r.left() + 10., r.center().y - 6.),
+                                Align2::LEFT_CENTER,
+                                spec.name,
+                                13.5,
+                                if selected { pal.accent } else { pal.ink },
+                            );
+                            label(
+                                painter,
+                                pos2(r.left() + 10., r.center().y + 9.),
+                                Align2::LEFT_CENTER,
+                                spec.size,
+                                11.,
+                                if selected {
+                                    with_alpha(pal.accent, 190)
+                                } else {
+                                    pal.muted
+                                },
+                            );
+                            if selected {
+                                icons::draw(
+                                    painter,
+                                    Icon::Check,
+                                    pos2(r.right() - 16., r.center().y),
+                                    14.,
+                                    pal.accent,
+                                );
+                            }
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                clicked = Some(idx);
+                            }
+                        }
+                    });
+            });
+            if let Some(idx) = clicked {
+                self.select_cube(idx);
+            }
+        }
+    }
+
+    fn simulator(&mut self, ui: &mut Ui, content: Rect, now: f64) {
+        let panel_w = PANEL_WIDTH.min(content.width() * 0.42);
+        let panel = Rect::from_min_max(pos2(content.right() - panel_w, content.top()), content.max);
+        let stage = Rect::from_min_max(content.min, pos2(panel.left(), content.bottom()));
+        self.stage(ui, stage, now);
+        self.control_panel(ui, panel, now);
+    }
+
+    fn placeholder_page(&self, ui: &mut Ui, r: Rect, title: &str) {
+        let pal = self.palette();
+        let p = ui.painter().with_clip_rect(r);
+        label(
+            &p,
+            pos2(r.left() + 36., r.top() + 36.),
+            Align2::LEFT_CENTER,
+            title,
+            22.,
+            pal.ink,
+        );
+        label(&p, r.center(), Align2::CENTER_CENTER, "暂未开放", 14., pal.muted);
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui, r: Rect) {
+        let pal = self.palette();
+        let mut draft = self.settings.draft.take();
+        let configs = self.settings.ai_configs.clone();
+        let metadata_note = self.settings.metadata_notice.clone();
+        let save_note = self.settings.notice.clone();
+        let mut metadata_clicked = false;
+        let mut add_clicked = false;
+        let mut edit_id: Option<u64> = None;
+        let mut delete_id: Option<u64> = None;
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+
+        ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+            ScrollArea::vertical()
+                .id_salt("settings_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let full_w = ui.available_width();
+                    let side = ((full_w - 720.) / 2.).clamp(24., 120.);
+                    ui.add_space(30.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(side);
+                        ui.vertical(|ui| {
+                            ui.set_width((full_w - side * 2.).min(720.));
+                            ui.spacing_mut().item_spacing = vec2(8., 8.);
+                            ui.label(RichText::new("设置").size(24.).color(pal.ink));
+                            ui.add_space(10.);
+
+                            ui.label(RichText::new("魔方元数据").size(15.).color(pal.ink));
+                            Frame::NONE
+                                .fill(pal.surface)
+                                .stroke(Stroke::new(1.0_f32, pal.line))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(18, 16))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (ic_r, _) =
+                                            ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                                        ui.painter().rect_filled(ic_r, 4, pal.field);
+                                        icons::draw(
+                                            ui.painter(),
+                                            Icon::Upload,
+                                            ic_r.center(),
+                                            18.,
+                                            pal.muted,
+                                        );
+                                        ui.add_space(4.);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(0., 2.);
+                                            ui.label(
+                                                RichText::new("导入魔方元数据")
+                                                    .size(14.)
+                                                    .color(pal.ink),
+                                            );
+                                            ui.label(
+                                                RichText::new("JSON 元数据目录")
+                                                    .size(12.)
+                                                    .color(pal.muted),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if custom_button(
+                                                ui,
+                                                vec2(96., 32.),
+                                                "选择文件",
+                                                None,
+                                                BtnKind::Secondary,
+                                                true,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                metadata_clicked = true;
+                                            }
+                                        });
+                                    });
+                                    if let Some(msg) = &metadata_note {
+                                        ui.add_space(8.);
+                                        ui.label(RichText::new(msg).size(12.5).color(pal.muted));
+                                    }
+                                });
+
+                            ui.add_space(14.);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("AI 配置").size(15.).color(pal.ink));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if draft.is_none()
+                                        && custom_button(
+                                            ui,
+                                            vec2(112., 32.),
+                                            "添加配置",
+                                            Some(Icon::Plus),
+                                            BtnKind::Primary,
+                                            true,
+                                            &pal,
+                                        )
+                                        .clicked()
+                                    {
+                                        add_clicked = true;
+                                    }
+                                });
+                            });
+
+                            if let Some(d) = draft.as_mut() {
+                                Frame::NONE
+                                    .fill(pal.surface)
+                                    .stroke(Stroke::new(1.0_f32, pal.line))
+                                    .corner_radius(4)
+                                    .inner_margin(Margin::symmetric(18, 16))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                        ui.label(
+                                            RichText::new(if d.editing.is_some() {
+                                                "编辑配置"
+                                            } else {
+                                                "新建配置"
+                                            })
+                                            .size(14.)
+                                            .color(pal.ink),
+                                        );
+                                        ui.add_space(2.);
+                                        field_label(ui, "接口地址", &pal);
+                                        let url_id = ui.make_persistent_id("ai_url");
+                                        let url_resp = ui.add(
+                                            TextEdit::singleline(&mut d.base_url)
+                                                .id(url_id)
+                                                .hint_text("https://api.openai.com/v1")
+                                                .desired_width(f32::INFINITY)
+                                                .margin(Margin::symmetric(10, 9))
+                                                .font(FontId::proportional(13.5)),
+                                        );
+                                        if d.focus_url {
+                                            url_resp.request_focus();
+                                            d.focus_url = false;
+                                        }
+                                        if url_resp.changed() {
+                                            d.error = None;
+                                        }
+                                        field_label(ui, "模型", &pal);
+                                        let model_resp = ui.add(
+                                            TextEdit::singleline(&mut d.model)
+                                                .id(ui.make_persistent_id("ai_model"))
+                                                .hint_text("gpt-4o")
+                                                .desired_width(f32::INFINITY)
+                                                .margin(Margin::symmetric(10, 9))
+                                                .font(FontId::proportional(13.5)),
+                                        );
+                                        if model_resp.changed() {
+                                            d.error = None;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("API Key").size(12.5).color(pal.muted),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let text = if d.show_key { "隐藏" } else { "显示" };
+                                                    let btn = Button::new(
+                                                        RichText::new(text)
+                                                            .size(12.)
+                                                            .color(pal.muted),
+                                                    )
+                                                    .frame(false);
+                                                    if ui.add(btn).clicked() {
+                                                        d.show_key = !d.show_key;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let key_resp = ui.add(
+                                            TextEdit::singleline(&mut d.api_key)
+                                                .id(ui.make_persistent_id("ai_key"))
+                                                .password(!d.show_key)
+                                                .hint_text("sk-...")
+                                                .desired_width(f32::INFINITY)
+                                                .margin(Margin::symmetric(10, 9))
+                                                .font(FontId::proportional(13.5)),
+                                        );
+                                        if key_resp.changed() {
+                                            d.error = None;
+                                        }
+                                        ui.add_space(2.);
+                                        field_label(ui, "思考等级（可选）", &pal);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                            for (value, name) in [
+                                                (None, "不设置"),
+                                                (Some("low"), "低"),
+                                                (Some("medium"), "中"),
+                                                (Some("high"), "高"),
+                                            ] {
+                                                let selected = d.reasoning.as_deref() == value;
+                                                let resp = custom_button(
+                                                    ui,
+                                                    vec2(72., 30.),
+                                                    name,
+                                                    None,
+                                                    if selected {
+                                                        BtnKind::Primary
+                                                    } else {
+                                                        BtnKind::Secondary
+                                                    },
+                                                    true,
+                                                    &pal,
+                                                );
+                                                if resp.clicked() {
+                                                    d.reasoning = value.map(str::to_string);
+                                                    d.error = None;
+                                                }
+                                            }
+                                        });
+                                        if let Some(err) = &d.error {
+                                            ui.add_space(2.);
+                                            ui.label(
+                                                RichText::new(err).size(12.5).color(pal.accent),
+                                            );
+                                        }
+                                        ui.add_space(4.);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if custom_button(
+                                                ui,
+                                                vec2(72., 34.),
+                                                "保存",
+                                                None,
+                                                BtnKind::Primary,
+                                                true,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                save_clicked = true;
+                                            }
+                                            ui.add_space(6.);
+                                            if custom_button(
+                                                ui,
+                                                vec2(72., 34.),
+                                                "取消",
+                                                None,
+                                                BtnKind::Secondary,
+                                                true,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                cancel_clicked = true;
+                                            }
+                                        });
+                                    });
+                            }
+
+                            if configs.is_empty() && draft.is_none() {
+                                Frame::NONE
+                                    .fill(pal.surface)
+                                    .stroke(Stroke::new(1.0_f32, pal.line))
+                                    .corner_radius(4)
+                                    .inner_margin(Margin::symmetric(18, 26))
+                                    .show(ui, |ui| {
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new("暂无 AI 配置")
+                                                    .size(13.)
+                                                    .color(pal.muted),
+                                            );
+                                        });
+                                    });
+                            } else {
+                                for cfg in &configs {
+                                    Frame::NONE
+                                        .fill(pal.surface)
+                                        .stroke(Stroke::new(1.0_f32, pal.line))
+                                        .corner_radius(4)
+                                        .inner_margin(Margin::symmetric(16, 12))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let left_w = (ui.available_width() - 76.).max(80.);
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(left_w, 44.),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing = vec2(0., 2.);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&cfg.model)
+                                                                    .size(14.)
+                                                                    .color(pal.ink),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        let mut meta = cfg.base_url.clone();
+                                                        if let Some(r) = &cfg.reasoning {
+                                                            meta.push_str("  ·  思考 ");
+                                                            meta.push_str(reasoning_name(r));
+                                                        }
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(meta)
+                                                                    .size(12.)
+                                                                    .color(pal.muted),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Trash,
+                                                            "删除",
+                                                            &pal,
+                                                        ) {
+                                                            delete_id = Some(cfg.id);
+                                                        }
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Edit,
+                                                            "编辑",
+                                                            &pal,
+                                                        ) {
+                                                            edit_id = Some(cfg.id);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                }
+                            }
+
+                            if let Some(msg) = &save_note {
+                                ui.label(
+                                    RichText::new(format!("保存失败：{msg}"))
+                                        .size(12.5)
+                                        .color(pal.accent),
+                                );
+                            }
+                            ui.add_space(24.);
+                        });
+                    });
+                    ui.add_space(36.);
+                });
+        });
+
+        if metadata_clicked {
+            self.settings.metadata_notice = Some("导入功能尚未接入".into());
+        }
+        if let Some(id) = delete_id {
+            self.settings.ai_configs.retain(|c| c.id != id);
+            self.persist_ai();
+        }
+        if add_clicked {
+            draft = Some(AiDraft {
+                editing: None,
+                base_url: String::new(),
+                model: String::new(),
+                api_key: String::new(),
+                reasoning: None,
+                show_key: false,
+                error: None,
+                focus_url: true,
+            });
+        }
+        if let Some(id) = edit_id
+            && let Some(cfg) = self.settings.ai_configs.iter().find(|c| c.id == id)
+        {
+            draft = Some(AiDraft {
+                editing: Some(id),
+                base_url: cfg.base_url.clone(),
+                model: cfg.model.clone(),
+                api_key: cfg.api_key.clone(),
+                reasoning: cfg.reasoning.clone(),
+                show_key: false,
+                error: None,
+                focus_url: false,
+            });
+        }
+        if cancel_clicked {
+            draft = None;
+        }
+        if save_clicked
+            && let Some(d) = draft.as_mut()
+        {
+            let base_url = d.base_url.trim().to_string();
+            let model = d.model.trim().to_string();
+            let api_key = d.api_key.trim().to_string();
+            if base_url.is_empty() || model.is_empty() || api_key.is_empty() {
+                d.error = Some("请填写接口地址、模型和 API Key".into());
+            } else {
+                if let Some(id) = d.editing {
+                    if let Some(cfg) = self.settings.ai_configs.iter_mut().find(|c| c.id == id) {
+                        cfg.base_url = base_url;
+                        cfg.model = model;
+                        cfg.api_key = api_key;
+                        cfg.reasoning = d.reasoning.clone();
+                    }
+                } else {
+                    let id = self.settings.next_id;
+                    self.settings.next_id += 1;
+                    self.settings.ai_configs.push(AiConfig {
+                        id,
+                        base_url,
+                        model,
+                        api_key,
+                        reasoning: d.reasoning.clone(),
+                    });
+                }
+                self.persist_ai();
+                draft = None;
+            }
+        }
+        self.settings.draft = draft;
+    }
+}
+
+fn field_label(ui: &mut Ui, text: &str, pal: &Palette) {
+    ui.label(RichText::new(text).size(12.5).color(pal.muted));
+}
+
+fn disclosure_header(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    count: usize,
+    open: bool,
+) -> bool {
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, 4, pal.hover);
+    }
+    label(
+        p,
+        pos2(r.left() + 10., r.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        13.5,
+        pal.ink,
+    );
+    p.text(
+        pos2(r.right() - 28., r.center().y),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        FontId::proportional(12.5),
+        pal.muted,
+    );
+    icons::draw(
+        p,
+        if open { Icon::ChevronUp } else { Icon::ChevronDown },
+        pos2(r.right() - 12., r.center().y),
+        14.,
+        pal.muted,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn token_flow(ui: &mut Ui, pal: &Palette, moves: &[Turn], highlight_last: bool) {
+    if moves.is_empty() {
+        ui.add_space(2.);
+        ui.label(RichText::new("暂无步骤").size(12.5).color(pal.muted));
+        ui.add_space(2.);
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6., 6.);
+        for (i, t) in moves.iter().enumerate() {
+            let last = highlight_last && i + 1 == moves.len();
+            let text = t.to_string();
+            let font = FontId::proportional(13.);
+            let color = if last { pal.accent } else { pal.ink };
+            let text_w = ui
+                .painter()
+                .layout_no_wrap(text.clone(), font.clone(), color)
+                .size()
+                .x;
+            let (r, _) = ui.allocate_exact_size(vec2((text_w + 16.).max(30.), 26.), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 3, if last { with_alpha(pal.accent, 28) } else { pal.field });
+            p.rect_stroke(
+                r,
+                3,
+                Stroke::new(
+                    1.0_f32,
+                    if last {
+                        with_alpha(pal.accent, 90)
+                    } else {
+                        pal.line
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            p.text(r.center(), Align2::CENTER_CENTER, text, font, color);
+        }
+    });
 }
 
 impl eframe::App for Cubex {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let now = ctx.input(|i| i.time);
-        ctx.input(|i| {
-            for (key, s) in [
-                (Key::R, "R"),
-                (Key::U, "U"),
-                (Key::F, "F"),
-                (Key::L, "L"),
-                (Key::D, "D"),
-                (Key::B, "B"),
-                (Key::M, "M"),
-                (Key::E, "E"),
-                (Key::S, "S"),
-            ] {
-                if i.key_pressed(key) && !i.modifiers.command {
-                    let t = Turn::parse(s).unwrap();
-                    self.queue.push_back(Command::Move(if i.modifiers.shift {
-                        t.inverse()
-                    } else {
-                        t
-                    }));
-                }
+        let dt = ctx.input(|i| i.stable_dt).clamp(0., 0.05);
+        let target = if self.sidebar_open { 1. } else { 0. };
+        if (self.sidebar_t - target).abs() > 0.0005 {
+            let k = 1. - (-dt * 8.).exp();
+            self.sidebar_t += (target - self.sidebar_t) * k;
+            if (self.sidebar_t - target).abs() < 0.001 {
+                self.sidebar_t = target;
             }
-            if i.modifiers.command && i.key_pressed(Key::Z) {
-                self.queue.push_back(if i.modifiers.shift {
-                    Command::Redo
-                } else {
-                    Command::Undo
-                });
-            }
-        });
-        self.tick(now);
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(PAPER))
-            .show(ctx, |ui| {
-                let bounds = ui.max_rect();
-                let w = bounds.width();
-                let p = ui.painter().clone();
-                p.rect_filled(rect(0., 0., w, 68.), 0, C::WHITE);
-                logo(&p, pos2(39., 33.));
-                label(&p, pos2(65., 33.), Align2::LEFT_CENTER, "Cubex", 25., INK);
-                p.vline(157., 21.0..=47., Stroke::new(1.0_f32, LINE));
-                label(
-                    &p,
-                    pos2(180., 33.),
-                    Align2::LEFT_CENTER,
-                    "经典三阶",
-                    16.,
-                    INK,
-                );
-                label(
-                    &p,
-                    pos2(259., 33.),
-                    Align2::LEFT_CENTER,
-                    "3 × 3 × 3",
-                    14.,
-                    GRAY,
-                );
-                let idle = self.animation.is_none() && self.queue.is_empty() && self.drag.is_none();
-                if button(ui, rect(w - 148., 15., 124., 38.), "导出 PNG", false, idle) {
-                    self.export(now);
-                }
-                let side = (w * 0.29).clamp(292., 346.);
-                self.sidebar(ui, rect(w - side, 68., side, bounds.height() - 68.));
-                self.viewport(ui, rect(0., 68., w - side, bounds.height() - 68.), now);
-                p.hline(0.0..=w, 68., Stroke::new(1.0_f32, LINE));
-                if let Some((msg, end)) = &self.message
-                    && now < *end
-                {
-                    let at = pos2((w - side) / 2., 110.);
-                    p.rect_filled(Rect::from_center_size(at, vec2(375., 38.)), 10, INK);
-                    label(&p, at, Align2::CENTER_CENTER, msg, 14., C::WHITE);
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(end - now));
+            ctx.request_repaint();
+        } else {
+            self.sidebar_t = target;
+        }
+
+        if self.page == Page::Simulator
+            && !ctx.wants_keyboard_input()
+            && self.phase != Phase::Scrambling
+        {
+            let mut turns = Vec::new();
+            ctx.input(|i| {
+                for (key, name) in [
+                    (Key::R, "R"),
+                    (Key::U, "U"),
+                    (Key::F, "F"),
+                    (Key::L, "L"),
+                    (Key::D, "D"),
+                    (Key::B, "B"),
+                    (Key::M, "M"),
+                    (Key::E, "E"),
+                    (Key::S, "S"),
+                ] {
+                    if i.key_pressed(key) && !i.modifiers.command && !i.modifiers.alt {
+                        let t = Turn::parse(name).unwrap();
+                        turns.push(if i.modifiers.shift { t.inverse() } else { t });
+                    }
                 }
             });
-        if !self.queue.is_empty() || self.animation.is_some() {
+            for t in turns {
+                self.enqueue_user(t);
+            }
+        }
+        self.tick(now);
+
+        let pal = self.palette();
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(pal.bg))
+            .show(ctx, |ui| {
+                let bounds = ui.max_rect();
+                self.sidebar(ui, bounds);
+                let side_w = self.sidebar_width();
+                let content = Rect::from_min_max(
+                    pos2(bounds.left() + side_w, bounds.top()),
+                    bounds.max,
+                );
+                match self.page {
+                    Page::Simulator => self.simulator(ui, content, now),
+                    Page::Agent => self.placeholder_page(ui, content, "Agent 模式"),
+                    Page::Race => self.placeholder_page(ui, content, "多 Agent 竞速"),
+                    Page::Settings => self.settings_page(ui, content),
+                }
+            });
+
+        if self.phase == Phase::Playing
+            || self.phase == Phase::Scrambling
+            || !self.queue.is_empty()
+            || self.animation.is_some()
+        {
             ctx.request_repaint();
         }
     }
