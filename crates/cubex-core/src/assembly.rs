@@ -1,9 +1,12 @@
-//! Rigid puzzles with arbitrary fixed axes and puzzle-defined signed moves.
+//! Rigid puzzles with fixed or moving axes and puzzle-defined signed moves.
 //! Each part may be a union of convex solids. Geometry stays in the home
 //! frame so successive turns only accumulate error in one rigid pose.
 use crate::{Puzzle, geometry::Solid, sweep};
 use glam::{DQuat, DVec3 as V};
 use std::{collections::BTreeMap, sync::Arc};
+
+mod layers;
+pub use layers::{Axis, Motion, Selection};
 
 const EPS: f64 = 1e-9;
 
@@ -30,6 +33,11 @@ pub struct LayerTurn {
 pub enum Block {
     UnknownTurn,
     EmptyLayer,
+    WholePuzzle,
+    FixedLayer {
+        layer: usize,
+    },
+    NoStop,
     Straddles {
         part: usize,
     },
@@ -46,7 +54,23 @@ struct Pose {
     offset: V,
 }
 
+/// The checked path in world coordinates, including any coupled layers.
+#[derive(Debug)]
+pub struct TurnPlan {
+    pub axis: V,
+    pub pivot: V,
+    pub angle: f64,
+    pub moving: Vec<usize>,
+    pub layers: Vec<usize>,
+    pub follow: bool,
+    relative: Option<(usize, Vec<usize>)>,
+}
+
 impl Pose {
+    const HOME: Self = Self {
+        rotation: DQuat::IDENTITY,
+        offset: V::ZERO,
+    };
     fn apply(self, point: V) -> V {
         self.rotation * point + self.offset
     }
@@ -72,6 +96,9 @@ pub struct Assembly {
     poses: Vec<Pose>,
     moves: Arc<BTreeMap<String, LayerTurn>>,
     unmarked: BTreeMap<usize, V>,
+    rules: Option<Arc<layers::Rules>>,
+    phases: Vec<Vec<f64>>,
+    frame: Pose,
 }
 
 impl Assembly {
@@ -94,6 +121,15 @@ impl Assembly {
                 return Err("invalid turn");
             }
         }
+        let mut puzzle = Self::base(parts)?;
+        puzzle.moves = Arc::new(moves);
+        Ok(puzzle)
+    }
+
+    fn base(parts: Vec<Part>) -> Result<Self, &'static str> {
+        if parts.is_empty() {
+            return Err("empty assembly");
+        }
         for part in &parts {
             if part.logical.is_empty() || part.collision.is_empty() {
                 return Err("empty part");
@@ -111,16 +147,13 @@ impl Assembly {
             }
         }
         Ok(Self {
-            poses: vec![
-                Pose {
-                    rotation: DQuat::IDENTITY,
-                    offset: V::ZERO
-                };
-                parts.len()
-            ],
+            poses: vec![Pose::HOME; parts.len()],
             parts: parts.into(),
             unmarked: BTreeMap::new(),
-            moves: Arc::new(moves),
+            moves: Arc::default(),
+            rules: None,
+            phases: Vec::new(),
+            frame: Pose::HOME,
         })
     }
 
@@ -136,6 +169,9 @@ impl Assembly {
 
     /// Host import of a snapshot for puzzles with a common origin.
     pub fn with_rotations(mut self, rotations: &[DQuat]) -> Result<Self, &'static str> {
+        if self.rules.is_some() {
+            return Err("layered snapshots require axis frame and stop angles");
+        }
         if rotations.len() != self.poses.len() || rotations.iter().any(|q| !q.is_normalized()) {
             return Err("invalid part rotations");
         }
@@ -150,30 +186,38 @@ impl Assembly {
 
     pub fn solved(&self) -> Self {
         let mut result = self.clone();
-        result.poses.fill(Pose {
-            rotation: DQuat::IDENTITY,
-            offset: V::ZERO,
-        });
+        result.poses.fill(Pose::HOME);
+        result.frame = Pose::HOME;
+        for axis in &mut result.phases {
+            axis.fill(0.);
+        }
         result
     }
 
     /// Inspect a move without changing any pose. The earliest contact is
     /// measured along the requested direction, even for negative angles.
     pub fn preview(&self, name: &str) -> Result<Vec<usize>, Block> {
-        let t = self.moves.get(name).ok_or(Block::UnknownTurn)?;
+        Ok(self.plan(name)?.moving)
+    }
+
+    pub fn plan(&self, name: &str) -> Result<TurnPlan, Block> {
+        let plan = match &self.rules {
+            Some(rules) => self.select(rules, name)?,
+            None => self.strict(self.moves.get(name).ok_or(Block::UnknownTurn)?)?,
+        };
+        self.check_path(&plan)?;
+        Ok(plan)
+    }
+
+    fn strict(&self, t: &LayerTurn) -> Result<TurnPlan, Block> {
         let mut moving = Vec::new();
-        let mut fixed = Vec::new();
+
         for (i, part) in self.parts.iter().enumerate() {
             let mut inside = false;
             let mut outside = false;
             for s in &part.logical {
-                let mut lo = f64::INFINITY;
-                let mut hi = f64::NEG_INFINITY;
-                for &v in s.0.iter().flat_map(|f| &f.vertices) {
-                    let d = (self.poses[i].apply(v) - t.pivot).dot(t.axis);
-                    lo = lo.min(d);
-                    hi = hi.max(d);
-                }
+                let (lo, hi) =
+                    layers::projection(std::slice::from_ref(s), self.poses[i], t.axis, t.pivot);
                 inside |= hi > t.min + EPS && lo < t.max - EPS;
                 outside |= lo < t.min - EPS || hi > t.max + EPS;
             }
@@ -182,13 +226,26 @@ impl Assembly {
             }
             if inside {
                 moving.push(i);
-            } else {
-                fixed.push(i);
             }
         }
         if moving.is_empty() {
             return Err(Block::EmptyLayer);
         }
+        Ok(TurnPlan {
+            axis: t.axis,
+            pivot: t.pivot,
+            angle: t.angle,
+            moving,
+            layers: Vec::new(),
+            follow: false,
+            relative: None,
+        })
+    }
+
+    fn check_path(&self, t: &TurnPlan) -> Result<(), Block> {
+        let fixed: Vec<_> = (0..self.parts.len())
+            .filter(|i| t.moving.binary_search(i).is_err())
+            .collect();
         let hulls: Vec<Vec<_>> = self
             .parts
             .iter()
@@ -202,7 +259,7 @@ impl Assembly {
             .collect();
         let mut first = None;
         let mut limit = t.angle;
-        for &i in &moving {
+        for &i in &t.moving {
             for &j in &fixed {
                 for a in &hulls[i] {
                     for b in &hulls[j] {
@@ -227,7 +284,7 @@ impl Assembly {
         }
         match first {
             Some(block) => Err(block),
-            None => Ok(moving),
+            None => Ok(()),
         }
     }
 }
@@ -253,11 +310,21 @@ impl Puzzle for Assembly {
         })
     }
     fn attempt(&self, action: &String) -> Option<Self> {
-        let moving = self.preview(action).ok()?;
-        let t = self.moves[action];
+        let t = self.plan(action).ok()?;
         let q = DQuat::from_axis_angle(t.axis, t.angle);
         let mut next = self.clone();
-        for i in moving {
+        if t.follow {
+            next.frame.rotate(q, t.pivot);
+        }
+        if let Some((axis, relative)) = t.relative {
+            // When the frame moves, stationary layers turn backwards in it.
+            let delta = if t.follow { -t.angle } else { t.angle };
+            for i in relative {
+                let phase = &mut next.phases[axis][i];
+                *phase = (*phase + delta).rem_euclid(std::f64::consts::TAU);
+            }
+        }
+        for i in t.moving {
             next.poses[i].rotate(q, t.pivot);
         }
         Some(next)

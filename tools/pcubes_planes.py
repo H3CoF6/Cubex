@@ -1,4 +1,4 @@
-"""Translate pCubes convex stock, plane operations and fixed axes into Cubex."""
+"""Translate pCubes convex stock, plane operations and layered axes into Cubex."""
 from collections import Counter
 import math
 import re
@@ -45,8 +45,24 @@ def plane(normal, pivot, distance):
     return {"normal": normal, "point": [number(p+d*distance) for p, d in zip(pivot, normal)]}
 
 
-def axes(env, group, planes, turns):
-    params = "TurningAngles PlaneDistances FixedLayers"
+def stops(angle, extra, jumble):
+    count = round(math.tau / angle)
+    if count < 1 or abs(count * angle - math.tau) > 1e-6:
+        raise Unsupported("turning increment does not divide a full turn")
+    values = [i * angle for i in range(count)] + extra
+    if jumble:
+        for i in range(count):
+            values.extend([i * angle - jumble, i * angle + jumble])
+    result = []
+    for v in sorted(a % math.tau for a in values):
+        if not result or (v-result[-1] > 1e-4 and math.tau-v > 1e-4):
+            result.append(v)
+    return [math.degrees(v) for v in result]
+
+
+def axes(env, group, planes, rules, selections):
+    params = ("TurningAngles PlaneDistances FixedLayers AvailableAngles JumbleAngle "
+              "TurnAxesWithLayer TurnAxesWithPartNo")
     check(group, params + " NormVectors", "Axis")
     entries = []
     if "NormVectors" in group.attrib:
@@ -73,14 +89,36 @@ def axes(env, group, planes, turns):
         fixed = {integer(env.scalar(e)) for e in attrs.get("FixedLayers", "").split(";") if e.strip()}
         if any(i < 0 or i >= len(angles) for i in fixed):
             raise Unsupported("invalid fixed layer")
+        if not ds:
+            raise Unsupported("axis without cuts")
+        extra = [env.scalar(e) for e in attrs.get("AvailableAngles", "").split(";") if e.strip()]
+        jumble = env.scalar(attrs.get("JumbleAngle", "0"))
+        rule = {"normal": normal, "pivot": pivot, "distances": ds, "stops": [], "connected": []}
+        for key, field in (("TurnAxesWithLayer", "follow_layer"), ("TurnAxesWithPartNo", "follow_part")):
+            index = integer(env.scalar(attrs.get(key, "-1")))
+            if index < -1 or (field == "follow_layer" and index >= len(angles)):
+                raise Unsupported("invalid axis anchor")
+            if index >= 0:
+                rule[field] = index
         for i, angle in enumerate(angles):
             if i in fixed or abs(angle) < 1e-4:
+                rule["stops"].append([])
+                continue
+            row = stops(angle, extra, jumble)
+            rule["stops"].append(row)
+            if len(row) < 2:
                 continue
             name = f"A{len(planes)}L{i}"
-            deg = number(math.degrees(angle))
-            turns.append({"axis": normal, "pivot": pivot,
-                          "min": ds[i-1] if i else None, "max": ds[i] if i < len(ds) else None,
-                          "degrees": {name: -deg, name+"'": deg}})
+            move = {"axis": len(planes), "layers": [i]}
+            # A full-turn increment is used to specify only irregular stops.
+            for suffix, sign in (("", -1), ("'", 1)):
+                if abs(angle - math.tau) < 1e-6:
+                    selections[name+suffix] = dict(move, steps=sign)
+                else:
+                    selections[name+suffix] = dict(move, degrees=sign*math.degrees(angle))
+                    if extra or jumble:
+                        selections[name+"~"+suffix] = dict(move, steps=sign)
+        rules.append(rule)
         planes.append([plane(normal, pivot, d) for d in ds])
 
 
@@ -196,7 +234,7 @@ def translate(root, figures):
         return path.read_text(encoding="utf-8-sig")
 
     env = Environment(include)
-    planes, turns, cuts, palette = [], [], [], []
+    planes, rules, selections, cuts, palette = [], [], {}, [], []
 
     def color(expr):
         if expr is None:
@@ -217,10 +255,21 @@ def translate(root, figures):
             check(section)
             env.script(section.text or "")
         elif section.tag == "Axes":
-            axes(env, section, planes, turns)
+            axes(env, section, planes, rules, selections)
         elif section.tag == "Figure":
-            check(section, children="LoadFrom Part Script SplitByAxes Split Cut RemoveGrayParts")
+            check(section, children="LoadFrom Part Script SplitByAxes Split Cut RemoveGrayParts Connect")
             for node in section:
+                if node.tag == "Connect":
+                    check(node, "Axis Layers")
+                    axis = integer(env.scalar(node.get("Axis", "-1")))
+                    layers = [int(v) for v in node.get("Layers", "").split(";")]
+                    if not -1 <= axis < len(rules) or len(layers) < 2:
+                        raise Unsupported("invalid Connect")
+                    for rule in rules if axis == -1 else [rules[axis]]:
+                        if min(layers) < 0 or max(layers) >= len(rule["stops"]):
+                            raise Unsupported("connected layer out of range")
+                        rule["connected"].append(layers)
+                    continue
                 if remove_bare:
                     raise Unsupported("operations after RemoveGrayParts")
                 if node.tag == "LoadFrom":
@@ -260,10 +309,10 @@ def translate(root, figures):
                         else:
                             cuts.append(dict(p, keep="positive" if positive else "negative",
                                              stickers=[color(node.get("Color"))]*2))
-    if not shape or not turns or not cuts:
+    if not shape or not selections or not cuts:
         raise Unsupported("missing solid, cuts or turns")
     body = {"surface": [shape], "cuts": cuts, "remove_bare": remove_bare}
-    return {"version": 1, "parts": [body], "turns": turns}, palette
+    return {"version": 1, "parts": [body], "axes": rules, "selections": selections}, palette
 
 
 def planar(root, figures):

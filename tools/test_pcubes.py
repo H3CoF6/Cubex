@@ -64,11 +64,13 @@ class PlaneImport(unittest.TestCase):
         self.assertEqual(colors, ["FF0000", "0000FF", "FFFFFF"])
         body = definition["parts"][0]
         self.assertEqual(len(body["surface"][0]["vertices"]), 4)
-        first, second = definition["turns"]
-        self.assertAlmostEqual(first["degrees"]["A0L0"], -60)
-        self.assertEqual(first["pivot"], [0, 0.25, -1])
-        self.assertEqual(first["max"], -0.25)
-        self.assertEqual(second["degrees"]["A0L2'"], 90)
+        axis, = definition["axes"]
+        moves = definition["selections"]
+        self.assertAlmostEqual(moves["A0L0"]["degrees"], -60)
+        self.assertEqual(axis["pivot"], [0, 0.25, -1])
+        self.assertEqual(axis["distances"], [-0.25, 0.25])
+        self.assertEqual(axis["stops"][1], [])
+        self.assertEqual(moves["A0L2'"]["degrees"], 90)
         split, upper, clip, low, high = body["cuts"]
         self.assertEqual(split["stickers"], [1, 0])
         self.assertEqual(low["point"], [0, 0, -1])
@@ -77,8 +79,19 @@ class PlaneImport(unittest.TestCase):
         self.assertEqual(clip["keep"], "positive")
         self.assertEqual(clip["point"], [0, 0, 0.25])
 
+    def test_absolute_stops_wrap_and_layer_coupling(self):
+        source = PUZZLE.replace('FixedLayers="1"', 'TurnAxesWithLayer="1" JumbleAngle="Pi/6"')
+        source = source.replace('</Figure>', '<Connect Layers="0;2"/></Figure>')
+        definition, _ = planar(ET.fromstring(source), Path("."))
+        axis, = definition["axes"]
+        self.assertEqual(axis["connected"], [[0, 2]])
+        self.assertEqual(axis["follow_layer"], 1)
+        self.assertEqual([round(a) for a in axis["stops"][1]], [0, 30, 150, 180, 210, 330])
+        self.assertEqual(definition["selections"]["A0L1~"]["steps"], -1)
+        self.assertEqual(definition["selections"]["A0L1'"]["degrees"], 180)
+
     def test_refuses_partial_translations(self):
-        for xml in [PUZZLE.replace("FixedLayers", "TurnAxesWithLayer"),
+        for xml in [PUZZLE.replace("FixedLayers", "MinAngles"),
                     PUZZLE.replace("<SplitByAxes/>", "<HideAll/>"),
                     PUZZLE.replace('From="1"', 'From="0"'),
                     PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '')]:

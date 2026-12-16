@@ -59,12 +59,18 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 平面切割模型支持单个 `Part` 或从相邻的 `Figures` 目录读取模板。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
-支持固定轴、偏心轴、逐层转角、固定层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。随动轴、跳转角、隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。复原判定沿用 Cubex 的刚体位置和朝向规则。
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。复原判定沿用 Cubex 的刚体位置和朝向规则。
 
 平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
 
 ```sh
 cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb.xml" A0L1 A1L1 "A1L1'" "A0L1'"
+```
+
+带有 `JumbleAngle` 或 `AvailableAngles` 的模型还可以用 `~` 沿负方向走到下一个合法停位，用 `~'` 沿正方向走。若原始步长是整圈，普通记号直接走到下一个停位。以下示例在直升机魔方上先绕第 3 根轴转约 −70.53°，再绕第 0 根轴转 180°，最后逆序复原。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge Turning/Helicopter cube/Helicopter cube.xml" A3L1~ "A0L1'" A0L1 "A3L1~'"
 ```
 
 ## Cubex 几何定义
@@ -76,3 +82,10 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vert
 在只有一个实体的 `surface` 上可以添加 `cuts`，每次切割作用于此前保留的所有块。平面由 `normal` 和 `point`（默认原点）确定。`keep` 默认为 `both`，也可用 `positive` 保留法线指向的一侧，或用 `negative` 保留另一侧。切割的 `stickers` 按负侧、正侧分别设置新截面的贴纸，默认裸面。相切不产生新面。`remove_bare: true` 会在所有切割结束后移除无贴纸块。每块独立转动，切割前的实体不能同时指定 `logical`、`collision` 或 `unmarked_axis`。
 
 [四面体示例](crates/cubex-format/tests/cuts.rs) 演示了斜切、截面着色和绕体对角线转动。运行 `python3 -B -m unittest discover -s tools` 检查迁移器。
+
+需要自动扩层的模型使用 `axes` 和 `selections`，与严格选层的 `turns` 二选一。[分层示例](crates/cubex-format/tests/layers.rs) 展示了这组字段的用法。
+
+- 每根轴用 `normal` 和可选的 `pivot` 定位。`distances` 是相对轴心沿单位轴的切面距离，按升序列出。`stops` 按层列出相对初始位置的绝对停位角度，每层包含 0°，空数组表示固定层。
+- `connected` 中的每组层号会联动。转动前，内核按当前刚体跨越的切面和联动组反复扩层，直到选层稳定。选中固定层或整根轴的全部层时会拒绝转动。
+- 选中 `follow_layer` 或带动 `follow_part` 指定的刚体时，整套轴跟着转，未移动的层在新坐标系里反向计角。刚体序号从 0 开始，按切割和移除裸块后的顺序确定。
+- `selections` 把记号映射到轴号 `axis` 和初选层号数组 `layers`。用 `degrees` 指定有向角度，或用 `steps` 指定一圈内沿正负方向走过的共同停位数。`Assembly::plan` 给出通过碰撞检查后的实际转轴、轴心、弧度、层号和刚体序号。

@@ -1,6 +1,6 @@
 //! Versioned, declarative puzzle definitions. The runtime needs no source scripts.
 use cubex_core::{
-    assembly::{Assembly, LayerTurn, Part},
+    assembly::{Assembly, Axis, LayerTurn, Motion, Part, Selection},
     geometry::Solid,
 };
 use glam::DVec3 as V;
@@ -12,7 +12,35 @@ use std::collections::BTreeMap;
 pub struct Definition {
     version: u32,
     parts: Vec<Body>,
+    #[serde(default)]
     turns: Vec<Layer>,
+    #[serde(default)]
+    axes: Vec<LayerAxis>,
+    #[serde(default)]
+    selections: BTreeMap<String, LayerMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerAxis {
+    normal: [f64; 3],
+    #[serde(default)]
+    pivot: [f64; 3],
+    distances: Vec<f64>,
+    stops: Vec<Vec<f64>>,
+    #[serde(default)]
+    connected: Vec<Vec<usize>>,
+    follow_layer: Option<usize>,
+    follow_part: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerMove {
+    axis: usize,
+    layers: Vec<usize>,
+    degrees: Option<f64>,
+    steps: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +184,7 @@ impl Definition {
         self.turns
             .iter()
             .flat_map(|layer| layer.degrees.keys().map(String::as_str))
+            .chain(self.selections.keys().map(String::as_str))
     }
 
     pub fn build(self) -> Result<Assembly, &'static str> {
@@ -227,7 +256,47 @@ impl Definition {
                 }
             }
         }
-        let mut result = Assembly::new(parts, moves)?;
+        let mut result = if self.axes.is_empty() && self.selections.is_empty() {
+            Assembly::new(parts, moves)?
+        } else {
+            if !moves.is_empty() {
+                return Err("cannot combine strict and layered moves");
+            }
+            let axes = self
+                .axes
+                .into_iter()
+                .map(|axis| Axis {
+                    normal: V::from_array(axis.normal),
+                    pivot: V::from_array(axis.pivot),
+                    distances: axis.distances,
+                    connected: axis.connected,
+                    follow_layer: axis.follow_layer,
+                    follow_part: axis.follow_part,
+                    stops: axis
+                        .stops
+                        .into_iter()
+                        .map(|row| row.into_iter().map(f64::to_radians).collect())
+                        .collect(),
+                })
+                .collect();
+            let mut selections = BTreeMap::new();
+            for (name, m) in self.selections {
+                let motion = match (m.degrees, m.steps) {
+                    (Some(a), None) => Motion::Exact(a.to_radians()),
+                    (None, Some(s)) => Motion::Steps(s),
+                    _ => return Err("specify either degrees or steps"),
+                };
+                selections.insert(
+                    name,
+                    Selection {
+                        axis: m.axis,
+                        layers: m.layers,
+                        motion,
+                    },
+                );
+            }
+            Assembly::layered(parts, axes, selections)?
+        };
         for (i, axis) in centers {
             result = result.with_unmarked_center(i, axis)?;
         }
