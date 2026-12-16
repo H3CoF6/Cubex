@@ -65,6 +65,7 @@ struct Projected {
     normal: V,
     hit: Hit,
     sticker: Option<usize>,
+    hidden_edges: Vec<usize>,
 }
 
 impl Projected {
@@ -193,6 +194,7 @@ impl Scene {
                         point: center,
                     },
                     sticker: f.sticker,
+                    hidden_edges: f.hidden_edges.clone(),
                 });
             }
         }
@@ -201,12 +203,38 @@ impl Scene {
             let face = &projected[i];
             let n = cam.q * face.normal;
             let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
+            let plastic = tint(Color::from_rgb(29, 35, 51), brightness);
+            let sticker = face.sticker.and_then(|id| palette.get(id));
+            if !face.hidden_edges.is_empty() {
+                // Fill up to the shared seams. Draw only the visible strips
+                // so adjacent cylinder facets don't acquire vertical borders.
+                let pts = &face.screen;
+                faces.push(Polygon {
+                    points: pts.clone(),
+                    color: sticker.map_or(plastic, |&color| tint(color, brightness)),
+                    hit: Some(face.hit),
+                });
+                if sticker.is_some() {
+                    let center = origin + cam.vector(face.hit.point) * scale;
+                    for (i, &a) in pts.iter().enumerate() {
+                        if !face.hidden_edges.contains(&i) {
+                            let b = pts[(i + 1) % pts.len()];
+                            faces.push(Polygon {
+                                points: vec![a, b, b.lerp(center, 0.079), a.lerp(center, 0.079)],
+                                color: plastic,
+                                hit: None,
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             faces.push(Polygon {
                 points: rounded(&face.screen, 1.005, 0.045),
-                color: tint(Color::from_rgb(29, 35, 51), brightness),
+                color: plastic,
                 hit: Some(face.hit),
             });
-            if let Some(&color) = face.sticker.and_then(|id| palette.get(id)) {
+            if let Some(&color) = sticker {
                 faces.push(Polygon {
                     points: rounded(&face.screen, 0.921, 0.129),
                     color: tint(color, brightness),
@@ -278,6 +306,27 @@ mod tests {
     use super::*;
     use cubex_core::Puzzle;
     use eframe::egui::pos2;
+    #[test]
+    fn hidden_edges_keep_the_fill_and_pick_target() {
+        let mut solid = cubex_core::geometry::Solid::cube(1.);
+        solid.0[4].hidden_edges = vec![0, 2];
+        let parts = [Surface {
+            part: 7,
+            sub: 0,
+            solid,
+        }];
+        let cam = Camera {
+            q: DQuat::IDENTITY,
+            zoom: 1.,
+        };
+        let scene = Scene::new(&parts, cam, pos2(100., 100.), 80., None, &PALETTE);
+        assert_eq!(scene.0.len(), 3);
+        assert_eq!(scene.pick(pos2(100., 21.)).unwrap().part, 7);
+        let image = Pixmap::decode_png(&scene.png(200).unwrap()).unwrap();
+        assert_eq!(image.pixel(100, 21), image.pixel(100, 100));
+        assert_ne!(image.pixel(21, 100), image.pixel(100, 100));
+    }
+
     #[test]
     fn pick_projected_centers_and_export() {
         let cube = crate::Board::load(0).observe();

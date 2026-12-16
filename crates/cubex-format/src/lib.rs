@@ -1,7 +1,7 @@
 //! Versioned, declarative puzzle definitions. The runtime needs no source scripts.
 use cubex_core::{
     assembly::{Assembly, Axis, Builder, Keep, LayerTurn, Motion, Part, Selection, SolvedRule},
-    geometry::Solid,
+    geometry::{Face, Solid},
 };
 use glam::{DQuat, DVec3 as V};
 use serde::Deserialize;
@@ -80,6 +80,86 @@ struct Body {
 enum Shape {
     Box(Cuboid),
     Convex(Polyhedron),
+    Round(Round),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Round {
+    base: [f64; 3],
+    radius: f64,
+    sticker: Option<usize>,
+    center: Option<[f64; 3]>,
+    top: Option<[f64; 3]>,
+    caps: Option<[Option<usize>; 2]>,
+}
+
+impl Round {
+    fn build(self) -> Result<Solid, &'static str> {
+        let base = V::from(self.base);
+        let end = match (self.top, self.center, self.caps) {
+            (Some(t), None, _) | (None, Some(t), None) => V::from(t),
+            _ => return Err("expected cylinder top or circle center"),
+        };
+        let axis = end - base;
+        if !self.radius.is_finite()
+            || self.radius <= 1e-9
+            || !axis.is_finite()
+            || axis.length() <= 1e-9
+        {
+            return Err("invalid round part");
+        }
+        let n = axis.normalize();
+        // pCubes rotates from +Z (+Y here), using X for the antipodal case.
+        let rotation = match V::Y.cross(n).try_normalize() {
+            Some(a) => DQuat::from_axis_angle(a, V::Y.angle_between(n)),
+            None if n.y < 0. => DQuat::from_rotation_x(std::f64::consts::PI),
+            None => DQuat::IDENTITY,
+        };
+        let ring = |origin: V| {
+            (0..64)
+                .map(|i| {
+                    let (s, c) = (i as f64 * std::f64::consts::TAU / 64.).sin_cos();
+                    origin + rotation * V::new(c, 0., -s) * self.radius
+                })
+                .collect::<Vec<_>>()
+        };
+        let top = ring(end);
+        if self.center.is_some() {
+            return Ok(Solid(vec![Face {
+                vertices: top,
+                normal: n,
+                sticker: self.sticker,
+                hidden_edges: vec![],
+            }]));
+        }
+        let bottom = ring(base);
+        let [lo, hi] = self.caps.unwrap_or_default();
+        let mut faces = vec![
+            Face {
+                vertices: bottom.iter().rev().copied().collect(),
+                normal: -n,
+                sticker: lo,
+                hidden_edges: vec![],
+            },
+            Face {
+                vertices: top.clone(),
+                normal: n,
+                sticker: hi,
+                hidden_edges: vec![],
+            },
+        ];
+        for i in 0..64 {
+            let j = (i + 1) % 64;
+            faces.push(Face {
+                vertices: vec![top[i], bottom[i], bottom[j], top[j]],
+                normal: (bottom[j] - bottom[i]).cross(n).normalize(),
+                sticker: self.sticker,
+                hidden_edges: vec![0, 2],
+            });
+        }
+        Ok(Solid(faces))
+    }
 }
 
 #[derive(Deserialize)]
@@ -88,6 +168,7 @@ struct Polyhedron {
     vertices: Vec<[f64; 3]>,
     faces: Vec<Vec<usize>>,
     stickers: Option<Vec<Option<usize>>>,
+    hidden_edges: Option<Vec<Vec<usize>>>,
 }
 
 #[derive(Deserialize)]
@@ -109,15 +190,18 @@ struct Cut {
     /// Stickers for newly exposed negative and positive halves.
     #[serde(default)]
     stickers: [Option<usize>; 2],
+    #[serde(default)]
+    hide_rim: [bool; 2],
 }
 
 impl Cut {
     fn apply(self, builder: &mut Builder) -> Result<(), &'static str> {
-        builder.cut(
+        builder.cut_with_rims(
             self.point.into(),
             self.normal.into(),
             self.keep,
             self.stickers,
+            self.hide_rim,
         )
     }
 }
@@ -135,6 +219,8 @@ enum Operation {
         keep: Keep,
         #[serde(default)]
         stickers: [Option<usize>; 2],
+        #[serde(default)]
+        hide_rim: [bool; 2],
     },
     HideAll,
     ShowAll,
@@ -182,7 +268,8 @@ impl Operation {
                 plane,
                 keep,
                 stickers,
-            } => b.cut_axis(axis, plane, keep, stickers)?,
+                hide_rim,
+            } => b.cut_axis_with_rims(axis, plane, keep, stickers, hide_rim)?,
             Self::SplitByAxes => b.split_by_axes()?,
             Self::HideAll => b.set_visible(false),
             Self::ShowAll => b.set_visible(true),
@@ -261,13 +348,36 @@ fn solids(shapes: Vec<Shape>) -> Result<Vec<Solid>, &'static str> {
 
 fn solid(shape: Shape) -> Result<Solid, &'static str> {
     let b = match shape {
+        Shape::Round(r) => return r.build(),
         Shape::Convex(p) => {
             let vs: Vec<_> = p.vertices.into_iter().map(V::from_array).collect();
             let stickers = p.stickers.unwrap_or_else(|| vec![None; p.faces.len()]);
             if stickers.len() != p.faces.len() {
                 return Err("expected one sticker per face");
             }
-            return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
+            let Some(hidden) = p.hidden_edges else {
+                return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
+            };
+            if hidden.len() != p.faces.len() {
+                return Err("expected one edge list per face");
+            }
+            let mut solid = Solid::convex(&vs, p.faces.iter().cloned().zip(stickers))?;
+            for ((face, ids), edges) in solid.0.iter_mut().zip(p.faces).zip(hidden) {
+                let reversed = face.vertices[0] != vs[ids[0]];
+                for i in edges {
+                    if i >= ids.len() {
+                        return Err("invalid hidden edge");
+                    }
+                    // Reversing winding reverses the endpoints of each edge too.
+                    let edge = if reversed {
+                        (2 * ids.len() - 2 - i) % ids.len()
+                    } else {
+                        i
+                    };
+                    face.hidden_edges.push(edge);
+                }
+            }
+            return Ok(solid);
         }
         Shape::Box(b) => b,
     };
@@ -431,6 +541,74 @@ pub fn load(json: &str) -> Result<Assembly, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use cubex_core::{Puzzle, assembly::Block};
+
+    #[test]
+    fn cylinder_sides_keep_color_but_do_not_constrain_directions() {
+        let puzzle = load(
+            r#"{
+            "version":1, "solved":"color_directions",
+            "parts":[{"surface":[{"base":[0,1,0],"top":[0,-1,0],"radius":1,
+                       "sticker":0,"caps":[1,2]}],"cuts":[{"normal":[0,1,0]}]}],
+            "turns":[{"axis":[0,1,0],"min":0,"max":1,"degrees":{"U":90}}]
+        }"#,
+        )
+        .unwrap();
+        assert!(puzzle.is_solved());
+        let pieces = puzzle.observe();
+        assert_eq!(pieces.len(), 2);
+        for piece in pieces {
+            let sides: Vec<_> = piece.0.iter().filter(|f| f.sticker == Some(0)).collect();
+            assert_eq!(sides.len(), 64);
+            for f in sides {
+                assert!(f.normal.dot(f.vertices[0]) > 0.99);
+                assert_eq!(f.hidden_edges.len(), 2);
+                for &i in &f.hidden_edges {
+                    let edge = f.vertices[i] - f.vertices[(i + 1) % 4];
+                    assert!(edge.abs().distance(V::Y) < 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sliced_circle_has_no_caps_or_thickness() {
+        let disk = solid(
+            serde_json::from_str(
+                r#"{"base":[0,0,0],"center":[1,0,0],
+            "radius":2,"sticker":4}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk.0[0].vertices.len(), 64);
+        assert!(disk.contains(V::X));
+        assert!(!disk.contains(V::ZERO));
+        assert!(!disk.contains(V::X + 3. * V::Y));
+        let mut b = Builder::default();
+        b.add(disk).unwrap();
+        b.cut_with_rims(V::ZERO, V::Y, Keep::Both, [Some(8); 2], [true, false])
+            .unwrap();
+        let parts: Vec<_> = b.visible().collect();
+        assert_eq!(parts.len(), 2);
+        for (i, s) in parts.iter().enumerate() {
+            assert_eq!(s.0.len(), 1);
+            let f = &s.0[0];
+            assert_eq!(f.vertices.len(), 33);
+            assert_eq!(f.sticker, Some(4));
+            assert_eq!(f.hidden_edges.len(), 1 - i);
+        }
+    }
+
+    #[test]
+    fn reversed_loop_keeps_hidden_edge_endpoints() {
+        let shape = r#"{"vertices":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],
+            "faces":[[0,1,2],[0,1,3],[1,2,3],[2,0,3]],"hidden_edges":[[0],[],[],[]]}"#;
+        let mesh = solid(serde_json::from_str(shape).unwrap()).unwrap();
+        let face = &mesh.0[0];
+        assert_eq!(face.hidden_edges, [1]);
+        assert_eq!(face.vertices[1..], [V::X, V::ZERO]);
+        assert!(solid(serde_json::from_str(&shape.replace("[[0],", "[[3],")).unwrap()).is_err());
+    }
 
     const PUZZLE: &str = r#"{
       "version":1,

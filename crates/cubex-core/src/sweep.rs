@@ -34,7 +34,7 @@ impl Hull {
                     hull.points.push(a - pivot);
                 }
                 // Closed hulls have each edge twice, with opposite windings.
-                if a.to_array() < b.to_array()
+                if (s.0.len() == 1 || a.to_array() < b.to_array())
                     && let Some(d) = (b - a).try_normalize()
                 {
                     hull.edges.push((a - pivot, d));

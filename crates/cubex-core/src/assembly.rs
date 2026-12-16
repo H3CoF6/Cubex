@@ -142,7 +142,7 @@ impl Assembly {
                 return Err("empty part");
             }
             for s in part.logical.iter().chain(&part.collision) {
-                if s.0.len() < 4
+                if matches!(s.0.len(), 0 | 2 | 3)
                     || s.0.iter().any(|f| {
                         f.vertices.len() < 3
                             || !f.normal.is_normalized()

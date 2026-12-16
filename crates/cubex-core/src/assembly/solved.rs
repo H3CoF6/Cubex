@@ -85,6 +85,11 @@ impl Assembly {
         let mut stickers = Vec::new();
         for (part, body) in self.parts.iter().enumerate() {
             for face in body.surface.iter().flat_map(|s| &s.0) {
+                if !face.hidden_edges.is_empty()
+                    && !matches!(rule, DistinctColors | Pattern | ColorPattern)
+                {
+                    continue;
+                }
                 let Some(color) = face.sticker else { continue };
                 let center = face.vertices.iter().copied().sum::<V>() / face.vertices.len() as f64;
                 if face.vertices.len() < 3 || !center.is_finite() || !face.normal.is_normalized() {

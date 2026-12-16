@@ -5,6 +5,8 @@ use glam::DVec3 as V;
 pub struct Face {
     pub vertices: Vec<V>,
     pub normal: V,
+    /// Indices of outgoing edges omitted from the outline.
+    pub hidden_edges: Vec<usize>,
     /// Index in the puzzle palette. Newly cut faces are bare.
     pub sticker: Option<usize>,
 }
@@ -23,6 +25,7 @@ impl Solid {
                     let v = n.cross(u);
                     Face {
                         normal: n,
+                        hidden_edges: vec![],
                         sticker: Some(i),
                         vertices: [n - u - v, n + u - v, n + u + v, n - u + v]
                             .map(|p| p * radius)
@@ -95,6 +98,7 @@ impl Solid {
             faces.push(Face {
                 normal: n,
                 vertices: ids.into_iter().map(|i| vertices[i]).collect(),
+                hidden_edges: vec![],
                 sticker,
             });
         }
@@ -122,13 +126,27 @@ impl Solid {
         if lo >= -EPS || hi <= EPS {
             return vec![self];
         }
+        let flat = self.0.len() == 1;
         let mut halves = [Self(Vec::new()), Self(Vec::new())];
         let mut rim = Vec::new();
         for face in self.0 {
             let mut sides = [Vec::new(), Vec::new()];
+            let mut hidden = [vec![], vec![]];
             let vs = &face.vertices;
-            for (&a, &b) in vs.iter().zip(vs.iter().cycle().skip(1)) {
+            for (i, (&a, &b)) in vs.iter().zip(vs.iter().cycle().skip(1)).enumerate() {
                 let (da, db) = (dist(a), dist(b));
+                // A clipped edge starts at its old vertex or at the intersection
+                // when entering the half. The new chord starts out visible.
+                if face.hidden_edges.contains(&i) {
+                    for (side, sign) in [-1., 1.].into_iter().enumerate() {
+                        if sign * db > EPS
+                            || sign * da > EPS
+                            || (da.abs() <= EPS && db.abs() <= EPS)
+                        {
+                            hidden[side].push(sides[side].len());
+                        }
+                    }
+                }
                 if da <= EPS {
                     sides[0].push(a);
                 }
@@ -145,15 +163,19 @@ impl Solid {
                     rim.push(p);
                 }
             }
-            for (piece, vertices) in halves.iter_mut().zip(sides) {
+            for ((piece, vertices), hidden_edges) in halves.iter_mut().zip(sides).zip(hidden) {
                 if vertices.len() >= 3 {
                     piece.0.push(Face {
                         vertices,
+                        hidden_edges,
                         normal: face.normal,
                         sticker: face.sticker,
                     });
                 }
             }
+        }
+        if flat {
+            return halves.into();
         }
         let center = rim.iter().sum::<V>() / rim.len() as f64;
         let u = n.any_orthonormal_vector();
@@ -167,12 +189,14 @@ impl Solid {
         halves[0].0.push(Face {
             normal: n,
             vertices: rim.clone(),
+            hidden_edges: vec![],
             sticker: None,
         });
         rim.reverse();
         halves[1].0.push(Face {
             normal: -n,
             vertices: rim,
+            hidden_edges: vec![],
             sticker: None,
         });
         halves.into()
@@ -180,6 +204,14 @@ impl Solid {
 
     /// A point on a shared boundary belongs to both closed solids.
     pub fn contains(&self, point: V) -> bool {
+        if let [face] = self.0.as_slice() {
+            let vs = &face.vertices;
+            return vs.len() >= 3
+                && (point - vs[0]).dot(face.normal).abs() <= 1e-9
+                && vs.iter().zip(vs.iter().cycle().skip(1)).all(|(&a, &b)| {
+                    face.normal.cross((b - a).normalize()).dot(point - a) >= -1e-9
+                });
+        }
         !self.0.is_empty()
             && self.0.iter().all(|face| {
                 face.vertices

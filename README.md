@@ -79,7 +79,11 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录读取模板。`LoadFrom` 支持用表达式传入尺寸、偏移和颜色等参数，每次加载都会在展开模板前重新求值。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
-支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。圆柱、纹理、隐藏边及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。纹理及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
+
+`Cylinder` 和 `Circle` 沿用 pCubes 的 64 等分。圆柱由 `base`、`top` 和 `radius` 定位，`sticker` 指定侧面颜色，`caps` 按底面、顶面排列。圆片使用 `base` 指向 `center` 的方向作为法线，切割后仍为单面，厚度为零。
+
+`Face` 的 `InvisibleEdges` 按顶点顺序转换成每个面的 `hidden_edges` 数组。编号从 0 开始，表示从该顶点到下一顶点的边。隐藏边保留面色和拾取区域，同色同向和共面计数忽略含隐藏边的面。切割支持整圈可见或隐藏（0 或 -1），`hide_rim` 分别指定负侧和正侧。局部切面掩码依赖原版生成截面的起点和绕序，暂记为 `partial cut edge mask`。
 
 平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
 

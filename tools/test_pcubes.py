@@ -5,7 +5,38 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from pcubes_expr import Environment, Unsupported
-from pcubes_planes import expand, planar
+from pcubes_planes import expand, planar, round_part, part
+
+
+class Geometry(unittest.TestCase):
+    def test_round_parts(self):
+        env = Environment()
+        env.script("R := 2;")
+        cylinder = ET.fromstring("""
+            <Cylinder Radius="R/2" Base="0;1;0" Color="red">
+              <Base Color="blue"/><Top X="1" Z="R" Color="white"/>
+            </Cylinder>""")
+        self.assertEqual(round_part(env, cylinder, lambda c: c),
+                         dict(radius=1, base=[0, 0, -1], top=[1, 2, 0],
+                              caps=["blue", "white"], sticker="red"))
+        disk = ET.fromstring('<Circle Radius="R" Center="0;0;-1"/>')
+        self.assertEqual(round_part(env, disk, lambda c: c)["center"], [0, -1, 0])
+        for key, value in (("Radius", "0"), ("Center", "0;0;0"), ("Texture", "1")):
+            with self.assertRaises(Unsupported):
+                round_part(env, ET.Element("Circle", {"Radius": "1", key: value}), lambda c: c)
+
+    def test_face_masks(self):
+        node = ET.fromstring("""
+            <Part><Vertices>
+              <Add Vector="0;0;0"/><Add Vector="1;0;0"/>
+              <Add Vector="0;1;0"/><Add Vector="0;0;1"/>
+            </Vertices><Faces>
+              <Face VertexIndexes="0;1;2" InvisibleEdges="1+4"/>
+              <Face VertexIndexes="0;1;3" InvisibleEdges="-1"/>
+              <Face VertexIndexes="0;2;3"/><Face VertexIndexes="1;2;3"/>
+            </Faces></Part>""")
+        shape = part(Environment(), node, lambda c: c)
+        self.assertEqual(shape["hidden_edges"], [[0, 2], [0, 1, 2], [], []])
 
 
 class Expressions(unittest.TestCase):

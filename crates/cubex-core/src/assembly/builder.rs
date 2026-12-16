@@ -66,7 +66,7 @@ impl Builder {
     }
 
     pub fn add(&mut self, solid: Solid) -> Result {
-        if solid.0.len() < 4
+        if matches!(solid.0.len(), 0 | 2 | 3)
             || solid.0.iter().any(|f| {
                 f.vertices.len() < 3
                     || !f.normal.is_normalized()
@@ -147,6 +147,17 @@ impl Builder {
     }
 
     pub fn cut(&mut self, point: V, normal: V, keep: Keep, stickers: [Option<usize>; 2]) -> Result {
+        self.cut_with_rims(point, normal, keep, stickers, [false; 2])
+    }
+
+    pub fn cut_with_rims(
+        &mut self,
+        point: V,
+        normal: V,
+        keep: Keep,
+        stickers: [Option<usize>; 2],
+        hide_rim: [bool; 2],
+    ) -> Result {
         let n = unit(normal)?;
         if !point.is_finite() {
             return Err("invalid cut plane");
@@ -161,7 +172,24 @@ impl Builder {
             let split = halves.len() == 2;
             for (side, mut solid) in halves.into_iter().enumerate() {
                 let positive = if split {
-                    solid.0.last_mut().unwrap().sticker = stickers[side];
+                    if solid.0.len() > 1 {
+                        solid.0.last_mut().unwrap().sticker = stickers[side];
+                    }
+                    if hide_rim[side] {
+                        for face in &mut solid.0 {
+                            let vs = &face.vertices;
+                            for (i, (&a, &b)) in
+                                vs.iter().zip(vs.iter().cycle().skip(1)).enumerate()
+                            {
+                                if (a - point).dot(n).abs() <= 1e-9
+                                    && (b - point).dot(n).abs() <= 1e-9
+                                    && !face.hidden_edges.contains(&i)
+                                {
+                                    face.hidden_edges.push(i);
+                                }
+                            }
+                        }
+                    }
                     side == 1
                 } else {
                     (solid.center() - point).dot(n) > 0.
@@ -185,9 +213,20 @@ impl Builder {
         keep: Keep,
         stickers: [Option<usize>; 2],
     ) -> Result {
+        self.cut_axis_with_rims(axis, plane, keep, stickers, [false; 2])
+    }
+
+    pub fn cut_axis_with_rims(
+        &mut self,
+        axis: usize,
+        plane: usize,
+        keep: Keep,
+        stickers: [Option<usize>; 2],
+        hide_rim: [bool; 2],
+    ) -> Result {
         let a = self.axes.get(axis).ok_or("unknown construction axis")?;
         let d = *a.distances.get(plane).ok_or("unknown construction plane")?;
-        self.cut(a.pivot + d * a.normal, a.normal, keep, stickers)
+        self.cut_with_rims(a.pivot + d * a.normal, a.normal, keep, stickers, hide_rim)
     }
 
     pub fn split_by_axes(&mut self) -> Result {

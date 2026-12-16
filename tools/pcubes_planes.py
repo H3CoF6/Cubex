@@ -124,7 +124,7 @@ def axes(env, group, planes, rules, selections):
 
 def cut_planes(env, node, planes):
     split = node.tag == "Split"
-    attrs = "Color1 Color2" if split else "Color"
+    attrs = "Color1 Color2 InvisibleEdges1 InvisibleEdges2" if split else "Color InvisibleEdges"
     if "Axis" in node.attrib:
         check(node, attrs + (" Axis From" if split else " Axis From To"))
         axis = integer(env.scalar(node.get("Axis")))
@@ -207,8 +207,11 @@ def part(env, node, color):
             vs.append(vector(env, item.get("Vector", "")))
     faces = node.find("Faces")
     check(faces, children="Face")
+    hidden = []
     for face in faces:
-        check(face, "Color VertexIndexes")
+        check(face, "Color VertexIndexes InvisibleEdges")
+        mask = integer(env.scalar(face.get("InvisibleEdges", "0")))
+        hidden.append(mask)
         ids = [integer(env.scalar(e)) for e in face.get("VertexIndexes", "").split(";")]
         if len(set(ids)) < 3 or min(ids) < 0 or max(ids) >= len(vs):
             raise Unsupported("invalid polygon indices")
@@ -216,7 +219,44 @@ def part(env, node, color):
         stickers.append(color(face.get("Color")))
     if len(fs) < 4:
         raise Unsupported("expected closed polyhedron")
-    return mesh(vs, fs, stickers)
+    shape = mesh(vs, fs, stickers)
+    if any(hidden):
+        shape["hidden_edges"] = [[i for i in range(len(face)) if mask & (1 << i)]
+                                 for mask, face in zip(hidden, fs)]
+    return shape
+
+
+def round_part(env, node, color):
+    cylinder = node.tag == "Cylinder"
+    check(node, "Radius Color Base " + ("Top BaseColor TopColor" if cylinder else "Center"),
+          "Base Top" if cylinder else "Base Center")
+
+    def endpoint(name, default):
+        child = node.find(name)
+        value = node.get(name, default)
+        paint = node.get(name + "Color")
+        if child is not None:
+            check(child, "X Y Z Color" if cylinder else "X Y Z")
+            if len(node.findall(name)) > 1 or (name in node.attrib and any(
+                    axis in child.attrib for axis in "XYZ")):
+                raise Unsupported("ambiguous endpoint")
+            if name not in node.attrib:
+                value = ";".join(child.get(axis, "0") for axis in "XYZ")
+            if paint is None:
+                paint = child.get("Color")
+        return vector(env, value), color(paint)
+
+    base, bottom = endpoint("Base", "" if cylinder else "0;0;0")
+    end, top = endpoint("Top", "") if cylinder else endpoint("Center", "1;0;0")
+    radius = env.scalar(node.get("Radius", "0"))
+    if radius <= 1e-9 or math.dist(base, end) <= 1e-9:
+        raise Unsupported("degenerate round part")
+    shape = {"base": base, "radius": radius, "sticker": color(node.get("Color"))}
+    if cylinder:
+        shape.update(top=end, caps=[bottom, top])
+    else:
+        shape.update(center=end)
+    return shape
 
 
 def solved_rule(root):
@@ -425,8 +465,9 @@ def translate(root, figures):
                     continue
                 if saved and node.tag != "RemoveGrayParts":
                     raise Unsupported("geometry after SaveSolvedState")
-                if node.tag == "Part":
-                    ops.append({"add": part(env, node, color)})
+                if node.tag in ("Part", "Cylinder", "Circle"):
+                    build = part if node.tag == "Part" else round_part
+                    ops.append({"add": build(env, node, color)})
                     added = True
                 elif node.tag == "SplitByAxes":
                     check(node)
@@ -445,6 +486,13 @@ def translate(root, figures):
                         else:
                             args = {"keep": "positive" if positive else "negative",
                                     "stickers": [color(node.get("Color"))]*2}
+                        suffixes = ("2", "1") if node.tag == "Split" else ("", "")
+                        masks = [integer(env.scalar(node.get("InvisibleEdges" + k, "0")))
+                                 for k in suffixes]
+                        if any(m not in (0, -1) for m in masks):
+                            raise Unsupported("partial cut edge mask")
+                        if any(masks):
+                            args["hide_rim"] = list(map(bool, masks))
                         if dynamic and "Axis" in node.attrib:
                             axis = integer(env.scalar(node.get("Axis")))
                             index = next(i for i, item in enumerate(planes[axis]) if item is p)
