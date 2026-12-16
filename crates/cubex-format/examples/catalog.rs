@@ -37,14 +37,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut session = Session::new(puzzle);
         for action in args {
             let event = session.play(action);
-            println!("{}  {:?}", event.action, event.outcome);
+            println!(
+                "{}  {:?}  solved = {}",
+                event.action, event.outcome, event.solved
+            );
         }
         println!("solved = {}", session.is_solved());
     } else {
         let mut count = 0;
         let mut reversed = 0;
         let mut invalid = 0;
-        for entry in catalog.puzzles {
+        let mut left_goal = 0;
+        'models: for entry in catalog.puzzles {
             let Some(definition) = entry.definition else {
                 continue;
             };
@@ -62,25 +66,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             count += 1;
+            let initial = puzzle.is_solved();
+            if !initial {
+                eprintln!("initially unsolved: {}", entry.source);
+            }
             let mut moved = false;
+            let mut left = false;
             for face in candidates {
                 if let Some(next) = puzzle.attempt(&face) {
-                    moved = true;
+                    left = initial && !next.is_solved();
                     if !next
                         .attempt(&format!("{face}'"))
-                        .is_some_and(|p| p.is_solved())
+                        .is_some_and(|p| p.is_home() && p.is_solved() == initial)
                     {
-                        return Err(format!("{}: cannot reverse {face}", entry.source).into());
+                        eprintln!("{}: cannot reverse {face}", entry.source);
+                        invalid += 1;
+                        continue 'models;
                     }
-                    reversed += 1;
-                    break;
+                    moved = true;
+                    // An opening can spin an unmarked center or preserve the pattern.
+                    if left || !initial {
+                        break;
+                    }
                 }
             }
-            if !moved {
-                eprintln!("no legal opening: {}", entry.source);
+            if moved {
+                reversed += 1;
+                left_goal += usize::from(left);
+                if initial && !left {
+                    eprintln!("all tested openings preserve goal: {}", entry.source);
+                }
+            } else {
+                invalid += 1;
+                eprintln!("no verified opening: {}", entry.source);
             }
         }
-        println!("{count} models loaded, {reversed} round trips");
+        println!(
+            "{count} models loaded, {reversed} round trips, {left_goal} openings left the solved state"
+        );
         if invalid > 0 {
             return Err(format!("{invalid} invalid models").into());
         }

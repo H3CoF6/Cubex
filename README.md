@@ -33,7 +33,7 @@ cargo run -q -p cubex-twistylab --example play -- --solved u "R'" R2 < crates/cu
 
 做完 `u` 后，`R'` 被挡，局面保持不变。随后 `R2` 沿 `R` 方向通过。输出的有符号步数表示在碰撞轨道上走了多少格。显式指定方向可调用 `Session::play(Motion { ... })`，自动选择可行方向可用 `play_named`。
 
-原生三维谜题通过 `cubex_core::assembly::Assembly` 定义。每个刚体分别提供选层体积、碰撞凸多面体和显示表面。调用 `preview` 可取得参与转动的零件，或跨层原因、首次发生阻挡的接触角（弧度）。复原判定要求每个刚体回到初始位置和朝向。参见 [偏心轴与凸起碰撞示例](crates/cubex-core/tests/assembly.rs)。
+原生三维谜题通过 `cubex_core::assembly::Assembly` 定义。每个刚体分别提供选层体积、碰撞凸多面体和显示表面。调用 `preview` 可取得参与转动的零件，或跨层原因、首次发生阻挡的接触角（弧度）。默认复原判定要求每个刚体回到初始位置和朝向。参见 [偏心轴与凸起碰撞示例](crates/cubex-core/tests/assembly.rs)。
 
 傀儡 1 号还支持用 `--geometry` 独立试转。程序从形状、贴纸和捆绑信息构建 20 个刚体，按三维运动路径检查阻挡。大写转单层，小写转两层。这里的半转必须指定方向，`R2` 沿 `R` 转，`R2'` 沿 `R'` 转。
 
@@ -59,7 +59,7 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 平面切割模型支持单个 `Part` 或从相邻的 `Figures` 目录读取模板。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
-支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。复原判定沿用 Cubex 的刚体位置和朝向规则。
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
 
 平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
 
@@ -89,3 +89,29 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge
 - `connected` 中的每组层号会联动。转动前，内核按当前刚体跨越的切面和联动组反复扩层，直到选层稳定。选中固定层或整根轴的全部层时会拒绝转动。
 - 选中 `follow_layer` 或带动 `follow_part` 指定的刚体时，整套轴跟着转，未移动的层在新坐标系里反向计角。刚体序号从 0 开始，按切割和移除裸块后的顺序确定。
 - `selections` 把记号映射到轴号 `axis` 和初选层号数组 `layers`。用 `degrees` 指定有向角度，或用 `steps` 指定一圈内沿正负方向走过的共同停位数。`Assembly::plan` 给出通过碰撞检查后的实际转轴、轴心、弧度、层号和刚体序号。
+
+## 复原判定
+
+定义顶层可设置 `solved`，也可用 `Assembly::with_solved_rule` 指定。每次尝试后，`Session` 都把当前判定记入事件的 `solved` 字段。批量检查另用 `Assembly::is_home()` 验证刚体、转轴坐标系和停位角度全部回到初始状态。对于有特殊目标的谜题，初始状态也可能未满足目标。
+
+| `solved` 的 JSON 值 | 达成目标的条件 |
+| --- | --- |
+| `"strict"`（默认） | 所有刚体的位置和朝向回到初始值 |
+| `"rigid"` | 所有刚体相对位置和朝向复原，允许整颗魔方一起转动和移动 |
+| `"color_directions"` | 同色贴纸的法线方向一致 |
+| `"color_axes"` | 同色贴纸的法线平行，允许反向 |
+| `{"plane_count":6}` | 所有贴纸恰好落在 6 个有向平面上，适用于镜面魔方。平行但高度不同的平面分开计数 |
+| `{"directions_or_plane_count":6}` | 同色同向，或贴纸所在的有向平面数等于 6 |
+| `"monochrome_planes"` | 每个有向平面上的贴纸只有一种颜色 |
+| `"distinct_colors"` | 每个有向平面上的贴纸颜色互不重复 |
+| `"pattern"` | 按随动轴坐标系比对初始贴纸的顶点平均位置、法线和颜色，允许外观相同的块互换 |
+| `"color_pattern"` | 按 `pattern` 比对，允许对全部贴纸作一次统一的颜色置换 |
+
+前两种可在刚体上用 `unmarked_axis` 忽略沿指定初始轴的自转。`rigid` 需要至少一个有方向标记的刚体作参照。其他规则只读 `surface` 的贴纸，忽略裸面。图案规则不比较贴纸轮廓或贴图的旋转角，要求每个贴纸的位置与法线组合唯一。
+
+导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。涉及多套不同目标、转动脚本或隐藏面的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb Bump.xml" A0L1 A1L1 "A1L1'" "A0L1'"
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb-F (4 colors closed).xml" A0L1 A1L1 "A1L1'" "A0L1'"
+```

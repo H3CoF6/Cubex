@@ -97,3 +97,35 @@ class PlaneImport(unittest.TestCase):
                     PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '')]:
             with self.assertRaises(Unsupported):
                 planar(ET.fromstring(xml), Path("."))
+
+    def test_solved_rules_and_unknown_procedures(self):
+        for name, goal in [
+            ("", "color_directions"),
+            ("EachColorHasSameOrOppositeDirection", "color_axes"),
+            ("EachPlaneHasOneColor", "monochrome_planes"),
+            ("EachFaceConsistsOfDifferentColors", "distinct_colors"),
+            ("CountUniquePlanes = 6", {"plane_count": 6}),
+            ("EachColorHasSameDirectionOrCountUniquePlanes=12", {"directions_or_plane_count": 12}),
+        ]:
+            root = ET.fromstring(PUZZLE)
+            if name:
+                ET.SubElement(root, "Procedures", CheckSolved=name)
+            self.assertEqual(planar(root, Path("."))[0]["solved"], goal)
+        for name in ["CheckSavedStates", "CountUniquePlanes = 0", "CustomGoal"]:
+            root = ET.fromstring(PUZZLE)
+            ET.SubElement(root, "Procedures", CheckSolved=name)
+            with self.assertRaises(Unsupported):
+                planar(root, Path("."))
+
+    def test_saved_pattern_needs_a_frame_and_final_geometry(self):
+        root = ET.fromstring(PUZZLE)
+        ET.SubElement(root, "Procedures", CheckSolved="CheckSavedStates")
+        figure = root.find("Figure")
+        ET.SubElement(figure, "SaveSolvedState")
+        with self.assertRaises(Unsupported):
+            planar(root, Path("."))
+        ET.SubElement(root.find("Axes"), "Axis", NormVector="1;0;0")
+        self.assertEqual(planar(root, Path("."))[0]["solved"], "color_pattern")
+        ET.SubElement(figure, "SplitByAxes")
+        with self.assertRaises(Unsupported):
+            planar(root, Path("."))

@@ -1,6 +1,6 @@
 //! Versioned, declarative puzzle definitions. The runtime needs no source scripts.
 use cubex_core::{
-    assembly::{Assembly, Axis, LayerTurn, Motion, Part, Selection},
+    assembly::{Assembly, Axis, LayerTurn, Motion, Part, Selection, SolvedRule},
     geometry::Solid,
 };
 use glam::DVec3 as V;
@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     version: u32,
+    #[serde(default, with = "Goal")]
+    solved: SolvedRule,
     parts: Vec<Body>,
     #[serde(default)]
     turns: Vec<Layer>,
@@ -18,6 +20,21 @@ pub struct Definition {
     axes: Vec<LayerAxis>,
     #[serde(default)]
     selections: BTreeMap<String, LayerMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "SolvedRule", rename_all = "snake_case")]
+enum Goal {
+    Strict,
+    Rigid,
+    ColorDirections,
+    ColorAxes,
+    PlaneCount(usize),
+    DirectionsOrPlaneCount(usize),
+    MonochromePlanes,
+    DistinctColors,
+    Pattern,
+    ColorPattern,
 }
 
 #[derive(Deserialize)]
@@ -300,7 +317,7 @@ impl Definition {
         for (i, axis) in centers {
             result = result.with_unmarked_center(i, axis)?;
         }
-        Ok(result)
+        result.with_solved_rule(self.solved)
     }
 }
 

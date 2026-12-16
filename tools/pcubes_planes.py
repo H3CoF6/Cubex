@@ -219,11 +219,36 @@ def part(env, node, color):
     return mesh(vs, fs, stickers)
 
 
+def solved_rule(root):
+    procedures = root.findall("Procedures")
+    if len(procedures) > 1:
+        raise Unsupported("multiple Procedures")
+    name = ""
+    if procedures:
+        check(procedures[0], "CheckSolved")
+        name = procedures[0].get("CheckSolved", "").strip().lower()
+    rules = {
+        "": "color_directions",
+        "eachcolorhassamedirection": "color_directions",
+        "eachcolorhassameoroppositedirection": "color_axes",
+        "eachplanehasonecolor": "monochrome_planes",
+        "eachfaceconsistsofdifferentcolors": "distinct_colors",
+        "checksavedstates": "color_pattern",
+    }
+    if name in rules:
+        return rules[name]
+    match = re.fullmatch(r"(eachcolorhassamedirectionor)?countuniqueplanes\s*=\s*(\d+)", name)
+    if match and 0 < int(match[2]) <= 2**32-1:
+        return {"directions_or_plane_count" if match[1] else "plane_count": int(match[2])}
+    raise Unsupported(f"unsupported CheckSolved: {name}")
+
+
 def translate(root, figures):
     if root.find("Figure") is None or not any(
             n.tag in ("SplitByAxes", "Cut", "Split") for n in root.find("Figure")):
         return None
-    check(root, "Data_Version", "Interface Script Axes Figure Macros")
+    check(root, "Data_Version", "Interface Script Axes Figure Macros Procedures")
+    solved = solved_rule(root)
     if len(root.findall("Figure")) != 1:
         raise Unsupported("multiple figures")
 
@@ -250,6 +275,7 @@ def translate(root, figures):
 
     shape = None
     remove_bare = False
+    saved = False
     for section in root:
         if section.tag == "Script":
             check(section)
@@ -257,8 +283,15 @@ def translate(root, figures):
         elif section.tag == "Axes":
             axes(env, section, planes, rules, selections)
         elif section.tag == "Figure":
-            check(section, children="LoadFrom Part Script SplitByAxes Split Cut RemoveGrayParts Connect")
+            check(section, children="LoadFrom Part Script SplitByAxes Split Cut "
+                                    "RemoveGrayParts Connect SaveSolvedState")
             for node in section:
+                if node.tag == "SaveSolvedState":
+                    check(node)
+                    if solved != "color_pattern" or not shape:
+                        raise Unsupported("unexpected SaveSolvedState")
+                    saved = True
+                    continue
                 if node.tag == "Connect":
                     check(node, "Axis Layers")
                     axis = integer(env.scalar(node.get("Axis", "-1")))
@@ -270,6 +303,8 @@ def translate(root, figures):
                             raise Unsupported("connected layer out of range")
                         rule["connected"].append(layers)
                     continue
+                if saved and node.tag != "RemoveGrayParts":
+                    raise Unsupported("geometry after SaveSolvedState")
                 if remove_bare:
                     raise Unsupported("operations after RemoveGrayParts")
                 if node.tag == "LoadFrom":
@@ -311,8 +346,15 @@ def translate(root, figures):
                                              stickers=[color(node.get("Color"))]*2))
     if not shape or not selections or not cuts:
         raise Unsupported("missing solid, cuts or turns")
+    if solved == "color_pattern":
+        if not saved:
+            raise Unsupported("missing SaveSolvedState")
+        if len(rules) < 2 or abs(sum(a*b for a, b in zip(
+                rules[0]["normal"], rules[1]["normal"]))) > 1-5e-9:
+            raise Unsupported("saved state requires two independent axes")
     body = {"surface": [shape], "cuts": cuts, "remove_bare": remove_bare}
-    return {"version": 1, "parts": [body], "axes": rules, "selections": selections}, palette
+    return {"version": 1, "parts": [body], "axes": rules, "selections": selections,
+            "solved": solved}, palette
 
 
 def planar(root, figures):

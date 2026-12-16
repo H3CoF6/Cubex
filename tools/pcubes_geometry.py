@@ -72,10 +72,6 @@ def model(n, boxes, autofill):
                   5 if y == 0 else None, 4 if v == n else None]
         body = {"surface": [{"min": [a-n/2 for a in lo], "max": [b-n/2 for b in hi],
                              "stickers": colors}]}
-        if size == (1, 1, 1) and colors.count(None) == 5:
-            center = [a+b-n for a, b in zip(lo, hi)]
-            if center.count(0) == 2:
-                body["unmarked_axis"] = center
         parts.append(body)
 
     for origin, size in boxes:
@@ -102,4 +98,4 @@ def model(n, boxes, autofill):
                         name = f"{first}-{last}{face}"
                     turns.append({"axis": direction, "min": n/2-last, "max": n/2-first+1,
                                   "degrees": {name: -90, name+"'": 90, name+"2": -180, name+"2'": 180}})
-    return {"version": 1, "parts": parts, "turns": turns}
+    return {"version": 1, "parts": parts, "turns": turns, "solved": "color_directions"}

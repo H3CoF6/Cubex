@@ -6,7 +6,9 @@ use glam::{DQuat, DVec3 as V};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod layers;
+mod solved;
 pub use layers::{Axis, Motion, Selection};
+pub use solved::SolvedRule;
 
 const EPS: f64 = 1e-9;
 
@@ -96,6 +98,7 @@ pub struct Assembly {
     poses: Vec<Pose>,
     moves: Arc<BTreeMap<String, LayerTurn>>,
     unmarked: BTreeMap<usize, V>,
+    goal: solved::Goal,
     rules: Option<Arc<layers::Rules>>,
     phases: Vec<Vec<f64>>,
     frame: Pose,
@@ -150,6 +153,7 @@ impl Assembly {
             poses: vec![Pose::HOME; parts.len()],
             parts: parts.into(),
             unmarked: BTreeMap::new(),
+            goal: solved::Goal::default(),
             moves: Arc::default(),
             rules: None,
             phases: Vec::new(),
@@ -161,6 +165,16 @@ impl Assembly {
     pub fn with_unmarked_center(mut self, part: usize, axis: V) -> Result<Self, &'static str> {
         if part >= self.parts.len() {
             return Err("unknown part");
+        }
+        match self.goal.rule {
+            SolvedRule::Strict => (),
+            SolvedRule::Rigid => {
+                if !self.unmarked.contains_key(&part) && self.unmarked.len() + 1 == self.parts.len()
+                {
+                    return Err("rigid goal requires a marked reference part");
+                }
+            }
+            _ => return Err("unmarked centers apply only to pose goals"),
         }
         self.unmarked
             .insert(part, axis.try_normalize().ok_or("invalid center axis")?);
@@ -184,6 +198,7 @@ impl Assembly {
         Ok(self)
     }
 
+    /// Restore the initial mechanical state. A custom goal may be unsatisfied there.
     pub fn solved(&self) -> Self {
         let mut result = self.clone();
         result.poses.fill(Pose::HOME);
@@ -192,6 +207,20 @@ impl Assembly {
             axis.fill(0.);
         }
         result
+    }
+
+    /// Check exact mechanical reset separately from the puzzle's visual goal.
+    /// Includes unmarked parts, the moving axis frame and every stop angle.
+    pub fn is_home(&self) -> bool {
+        self.poses
+            .iter()
+            .chain([&self.frame])
+            .all(|p| p.offset.length() < EPS && p.rotation.xyz().length() < EPS)
+            && self
+                .phases
+                .iter()
+                .flatten()
+                .all(|a| a.abs() < EPS || (a - std::f64::consts::TAU).abs() < EPS)
     }
 
     /// Inspect a move without changing any pose. The earliest contact is
@@ -299,15 +328,8 @@ impl Puzzle for Assembly {
             .flat_map(|(p, pose)| p.surface.iter().map(|s| pose.transform(s)))
             .collect()
     }
-    /// By default all parts are marked, including their orientation.
     fn is_solved(&self) -> bool {
-        self.poses.iter().enumerate().all(|(i, p)| {
-            p.offset.length() < EPS
-                && match self.unmarked.get(&i) {
-                    Some(&axis) => (p.rotation * axis).distance(axis) < EPS,
-                    None => p.rotation.xyz().length() < EPS,
-                }
-        })
+        self.check_goal()
     }
     fn attempt(&self, action: &String) -> Option<Self> {
         let t = self.plan(action).ok()?;
