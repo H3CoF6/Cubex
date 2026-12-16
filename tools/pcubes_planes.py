@@ -243,9 +243,122 @@ def solved_rule(root):
     raise Unsupported(f"unsupported CheckSolved: {name}")
 
 
+def expand(section, env, figures, macros, depth=0):
+    """Inline geometry macros in source order, sharing variables as pCubes does."""
+    if depth > 32:
+        raise Unsupported("nested figure limit exceeded")
+    for node in section:
+        env.consume()
+        if node.tag == "Macro":
+            if set(node.attrib) != {"Name"}:
+                raise Unsupported("invalid geometry macro")
+            macros[node.get("Name").strip().lower()] = node
+        elif node.tag == "ExecMacro":
+            names = node.get("MacroName", "").lower().split()
+            if not names or len(node) or any(name not in macros for name in names):
+                raise Unsupported("unknown geometry macro")
+            repeat = integer(env.scalar(node.get("Repeat", "1")))
+            for key, expr in node.attrib.items():
+                if key not in ("Repeat", "MacroName"):
+                    if not re.fullmatch(r"[A-Za-z_]\w*", key):
+                        raise Unsupported("invalid macro argument")
+                    env.values[key.lower()] = env.value(expr)
+            for _ in range(repeat):
+                for name in names:
+                    env.consume()
+                    yield from expand(macros[name], env, figures, macros, depth+1)
+        elif node.tag == "LoadFrom":
+            check(node, "File")
+            path = node.get("File", "")
+            if not re.fullmatch(r"Figures\\[\w ()-]+\.xml", path, re.I):
+                raise Unsupported("custom figure include")
+            file = figures / path.split("\\")[-1]
+            if file.resolve().parent != figures.resolve():
+                raise Unsupported("invalid figure")
+            yield from expand(ET.parse(file).getroot(), env, figures, macros, depth+1)
+        elif node.tag == "Script":
+            check(node)
+            env.script(node.text or "")
+        else:
+            yield node
+
+
+def selection(env, node, rules):
+    axis = integer(env.scalar(node.get("Axis", "0")))
+    if not 0 <= axis < len(rules):
+        raise Unsupported("invalid construction axis")
+    n = len(rules[axis]["stops"])
+    layers = set()
+
+    def add(lo, hi):
+        if not 0 <= lo <= hi < n:
+            raise Unsupported("invalid construction layers")
+        layers.update(range(lo, hi+1))
+
+    if "From" in node.attrib or "To" in node.attrib:
+        add(integer(env.scalar(node.get("From", "0"))),
+            integer(env.scalar(node.get("To", str(n-1)))))
+    if "Layer" in node.attrib:
+        i = integer(env.scalar(node.get("Layer")))
+        add(i, i)
+    if "Layers" in node.attrib:
+        if layers and node.tag == "Hide":
+            raise Unsupported("combined hide selectors")
+        for expr in node.get("Layers").split(";"):
+            if expr.strip():
+                bounds = [integer(env.scalar(x)) for x in expr.split("-", 1)]
+                add(bounds[0], bounds[-1])
+    if not layers:
+        raise Unsupported("empty layer selection")
+    return {"axis": axis, "layers": sorted(layers)}
+
+
+def construction(env, node, rules):
+    simple = {"HideAll": "hide_all", "ShowAll": "show_all",
+              "InvertVisibility": "invert_visibility", "RemoveGrayParts": "remove_bare",
+              "RemoveAllVisible": "remove_visible"}
+    if node.tag in simple:
+        check(node)
+        return simple[node.tag]
+    if node.tag in ("HideContaining", "RemoveContaining"):
+        check(node, "Vectors Vector")
+        points = [p for key in ("Vectors", "Vector") if key in node.attrib
+                  for p in vectors(env, node.get(key))]
+        if not points:
+            raise Unsupported("missing construction points")
+        return {("hide_containing" if node.tag == "HideContaining" else "remove_containing"): points}
+    if node.tag == "Hide":
+        if "Axis" in node.attrib:
+            check(node, "Axis Layer Layers From To")
+            return {"hide_layers": dict(selection(env, node, rules), any="Layers" in node.attrib)}
+        check(node, children="Plane")
+        if len(node) != 1:
+            raise Unsupported("missing hide plane")
+        p, _ = next(cut_planes(env, node, []))
+        return {"hide_negative": p}
+    if node.tag == "Undo":
+        check(node, "Repeat")
+        count = integer(env.scalar(node.get("Repeat", "1")))
+        if count < 0:
+            raise Unsupported("negative Undo")
+        return {"undo_up_to": count}
+    if node.tag == "Turn":
+        angle = number(math.degrees(env.scalar(node.get("Angle", "0"))))
+        if "NormVector" in node.attrib:
+            check(node, "NormVector BaseVector Angle")
+            return {"rotate": {"normal": unit(vector(env, node.get("NormVector"))),
+                               "pivot": vector(env, node.get("BaseVector", "0;0;0")),
+                               "degrees": angle}}
+        check(node, "Axis Layer Layers From To Angle")
+        return {"turn": dict(selection(env, node, rules), degrees=angle, snap=True)}
+    if node.tag == "Transfer":
+        check(node, "Vector")
+        return {"translate": vector(env, node.get("Vector", ""))}
+    raise Unsupported(f"unsupported Figure operation: {node.tag}")
+
+
 def translate(root, figures):
-    if root.find("Figure") is None or not any(
-            n.tag in ("SplitByAxes", "Cut", "Split") for n in root.find("Figure")):
+    if root.find("Figure") is None:
         return None
     check(root, "Data_Version", "Interface Script Axes Figure Macros Procedures")
     solved = solved_rule(root)
@@ -259,7 +372,7 @@ def translate(root, figures):
         return path.read_text(encoding="utf-8-sig")
 
     env = Environment(include)
-    planes, rules, selections, cuts, palette = [], [], {}, [], []
+    planes, rules, selections, ops, palette = [], [], {}, [], []
 
     def color(expr):
         if expr is None:
@@ -273,8 +386,8 @@ def translate(root, figures):
             palette.append(rgb)
         return palette.index(rgb)
 
-    shape = None
-    remove_bare = False
+    added = False
+    dynamic = False
     saved = False
     for section in root:
         if section.tag == "Script":
@@ -283,12 +396,12 @@ def translate(root, figures):
         elif section.tag == "Axes":
             axes(env, section, planes, rules, selections)
         elif section.tag == "Figure":
-            check(section, children="LoadFrom Part Script SplitByAxes Split Cut "
-                                    "RemoveGrayParts Connect SaveSolvedState")
-            for node in section:
+            if section.attrib:
+                raise Unsupported("custom Figure attributes")
+            for node in expand(section, env, figures, {}):
                 if node.tag == "SaveSolvedState":
                     check(node)
-                    if solved != "color_pattern" or not shape:
+                    if solved != "color_pattern" or not added:
                         raise Unsupported("unexpected SaveSolvedState")
                     saved = True
                     continue
@@ -305,56 +418,54 @@ def translate(root, figures):
                     continue
                 if saved and node.tag != "RemoveGrayParts":
                     raise Unsupported("geometry after SaveSolvedState")
-                if remove_bare:
-                    raise Unsupported("operations after RemoveGrayParts")
-                if node.tag == "LoadFrom":
-                    check(node, "File")
-                    path = node.get("File", "")
-                    if not re.fullmatch(r"Figures\\[\w ]+\.xml", path, re.I):
-                        raise Unsupported("custom figure include")
-                    file = figures / path.split("\\")[-1]
-                    if file.resolve().parent != figures.resolve():
-                        raise Unsupported("invalid figure")
-                    template = ET.parse(file).getroot()
-                    if [n.tag for n in template] != ["Script", "Part"]:
-                        raise Unsupported("custom figure template")
-                    check(template[0])
-                    env.script(template[0].text or "")
-                    node = template[1]
-                if node.tag == "Script":
-                    check(node)
-                    env.script(node.text or "")
-                elif node.tag == "Part":
-                    if shape is not None:
-                        raise Unsupported("multiple source parts")
-                    shape = part(env, node, color)
-                elif shape is None:
-                    raise Unsupported("cut before source part")
+                if node.tag == "Part":
+                    ops.append({"add": part(env, node, color)})
+                    added = True
                 elif node.tag == "SplitByAxes":
                     check(node)
-                    cuts.extend(p for group in planes for p in group)
-                elif node.tag == "RemoveGrayParts":
-                    check(node)
-                    remove_bare = True
-                else:
+                    if not added:
+                        raise Unsupported("split before source part")
+                    if dynamic:
+                        ops.append("split_by_axes")
+                    else:
+                        ops.extend({"cut": p} for group in planes for p in group)
+                elif node.tag in ("Cut", "Split"):
+                    if not added:
+                        raise Unsupported("cut before source part")
                     for p, positive in cut_planes(env, node, planes):
                         if node.tag == "Split":
-                            stickers = [color(node.get("Color2")), color(node.get("Color1"))]
-                            cuts.append(dict(p, stickers=stickers))
+                            args = {"stickers": [color(node.get("Color2")), color(node.get("Color1"))]}
                         else:
-                            cuts.append(dict(p, keep="positive" if positive else "negative",
-                                             stickers=[color(node.get("Color"))]*2))
-    if not shape or not selections or not cuts:
-        raise Unsupported("missing solid, cuts or turns")
+                            args = {"keep": "positive" if positive else "negative",
+                                    "stickers": [color(node.get("Color"))]*2}
+                        if dynamic and "Axis" in node.attrib:
+                            axis = integer(env.scalar(node.get("Axis")))
+                            index = next(i for i, item in enumerate(planes[axis]) if item is p)
+                            ops.append({"cut_axis": dict(args, axis=axis, plane=index)})
+                        else:
+                            ops.append({"cut": dict(p, **args)})
+                else:
+                    op = construction(env, node, rules)
+                    dynamic |= node.tag in ("Transfer", "Turn")
+                    ops.append(op)
+    if not added or not selections:
+        raise Unsupported("missing solid or turns")
     if solved == "color_pattern":
         if not saved:
             raise Unsupported("missing SaveSolvedState")
         if len(rules) < 2 or abs(sum(a*b for a, b in zip(
                 rules[0]["normal"], rules[1]["normal"]))) > 1-5e-9:
             raise Unsupported("saved state requires two independent axes")
-    body = {"surface": [shape], "cuts": cuts, "remove_bare": remove_bare}
-    return {"version": 1, "parts": [body], "axes": rules, "selections": selections,
-            "solved": solved}, palette
+    definition = {"version": 1, "axes": rules, "selections": selections, "solved": solved}
+    # Preserve compact definitions for existing static stock.
+    bare = ops[-1] == "remove_bare"
+    middle = ops[1:-1] if bare else ops[1:]
+    if "add" in ops[0] and all(isinstance(op, dict) and "cut" in op for op in middle):
+        definition["parts"] = [{"surface": [ops[0]["add"]], "cuts": [op["cut"] for op in middle],
+                                "remove_bare": bare}]
+    else:
+        definition["builder"] = ops
+    return definition, palette
 
 
 def planar(root, figures):

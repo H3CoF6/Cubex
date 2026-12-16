@@ -92,7 +92,7 @@ class PlaneImport(unittest.TestCase):
 
     def test_refuses_partial_translations(self):
         for xml in [PUZZLE.replace("FixedLayers", "MinAngles"),
-                    PUZZLE.replace("<SplitByAxes/>", "<HideAll/>"),
+                    PUZZLE.replace("<SplitByAxes/>", "<Unsupported/>"),
                     PUZZLE.replace('From="1"', 'From="0"'),
                     PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '')]:
             with self.assertRaises(Unsupported):
@@ -129,3 +129,36 @@ class PlaneImport(unittest.TestCase):
         ET.SubElement(figure, "SplitByAxes")
         with self.assertRaises(Unsupported):
             planar(root, Path("."))
+
+    def test_macro_arguments_are_bound_once_per_call(self):
+        source = PUZZLE.replace('<SplitByAxes/>', '''
+          <Macro Name="step">
+            <Hide Axis="0" Layer="i"/>
+            <Script>i := i + 1;</Script>
+          </Macro>
+          <Macro Name="outer"><ExecMacro MacroName="STEP"/></Macro>
+          <ExecMacro MacroName="outer" i="0" Repeat="2"/>
+          <SplitByAxes/><ShowAll/>
+        ''')
+        definition, _ = planar(ET.fromstring(source), Path("."))
+        ops = definition["builder"]
+        self.assertEqual([op["hide_layers"]["layers"] for op in ops
+                          if isinstance(op, dict) and "hide_layers" in op], [[0], [1]])
+        self.assertEqual(ops[-1], "show_all")
+
+    def test_bounded_expansion_and_turn_order(self):
+        for macro in ['<ExecMacro MacroName="unknown"/>',
+                      '<Macro Name="m"><ExecMacro MacroName="m"/></Macro><ExecMacro MacroName="m"/>',
+                      '<Macro Name="m"/><ExecMacro MacroName="m" Repeat="1000000"/>']:
+            with self.assertRaises(Unsupported):
+                planar(ET.fromstring(PUZZLE.replace("<SplitByAxes/>", macro)), Path("."))
+        source = PUZZLE.replace('<SplitByAxes/>', '''
+          <Turn Axis="0" Angle="Pi/2" Layer="2"/>
+          <Split Axis="0" From="2"/><Undo/>
+          <HideContaining Vector="0;1;2"/><InvertVisibility/><RemoveAllVisible/><ShowAll/>
+        ''')
+        ops = planar(ET.fromstring(source), Path("."))[0]["builder"]
+        self.assertEqual(ops[-7]["turn"], {"axis": 0, "layers": [2], "degrees": 90, "snap": True})
+        self.assertEqual(ops[-6]["cut_axis"]["plane"], 1)
+        self.assertEqual(ops[-5], {"undo_up_to": 1})
+        self.assertEqual(ops[-4], {"hide_containing": [[0, 2, -1]]})

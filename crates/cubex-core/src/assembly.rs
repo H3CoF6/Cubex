@@ -5,7 +5,9 @@ use crate::{Puzzle, geometry::Solid, sweep};
 use glam::{DQuat, DVec3 as V};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod builder;
 mod layers;
+pub use builder::{Builder, Keep};
 mod solved;
 pub use layers::{Axis, Motion, Selection};
 pub use solved::SolvedRule;

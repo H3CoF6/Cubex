@@ -178,6 +178,16 @@ impl Solid {
         halves.into()
     }
 
+    /// A point on a shared boundary belongs to both closed solids.
+    pub fn contains(&self, point: V) -> bool {
+        !self.0.is_empty()
+            && self.0.iter().all(|face| {
+                face.vertices
+                    .first()
+                    .is_some_and(|&v| (point - v).dot(face.normal) <= 1e-9)
+            })
+    }
+
     pub fn center(&self) -> V {
         let mut vs = self.0.iter().flat_map(|f| &f.vertices);
         let count = vs.clone().count();

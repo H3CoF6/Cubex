@@ -57,9 +57,9 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。
 
-平面切割模型支持单个 `Part` 或从相邻的 `Figures` 目录读取模板。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
+平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录读取模板。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
-支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，末尾可以用 `RemoveGrayParts` 去掉没有贴纸的块。隐藏、宏生成几何和自定义复原脚本等超出这个子集，导入器会为识别到的此类候选模型写入 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。圆柱、纹理、隐藏边及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
 
 平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
 
@@ -90,6 +90,33 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge
 - 选中 `follow_layer` 或带动 `follow_part` 指定的刚体时，整套轴跟着转，未移动的层在新坐标系里反向计角。刚体序号从 0 开始，按切割和移除裸块后的顺序确定。
 - `selections` 把记号映射到轴号 `axis` 和初选层号数组 `layers`。用 `degrees` 指定有向角度，或用 `steps` 指定一圈内沿正负方向走过的共同停位数。`Assembly::plan` 给出通过碰撞检查后的实际转轴、轴心、弧度、层号和刚体序号。
 
+## 按顺序建模
+
+版本 1 定义可用顶层 `builder` 指令数组代替 `parts`。加载器按顺序执行指令，将成品交给 `Assembly`。下面的例子先把方块沿 X 轴分成两层，隐藏左层，转动右层后偏心切一刀。撤销转动会让两个新块一起转回，保留截面贴纸，最终得到三块。
+
+```json
+{
+  "version": 1,
+  "builder": [
+    {"add":{"min":[-1,-1,-1],"max":[1,1,1],"stickers":[0,1,2,3,4,5]}},
+    "split_by_axes",
+    {"hide_layers":{"axis":0,"layers":[0]}},
+    {"turn":{"axis":0,"layers":[1],"degrees":90}},
+    {"cut":{"normal":[0,1,0],"point":[0,0.25,0],"stickers":[6,7]}},
+    {"undo":1},
+    "show_all"
+  ],
+  "axes":[{"normal":[1,0,0],"distances":[0],"stops":[[0,90,180,270],[0,90,180,270]]}],
+  "selections":{"R":{"axis":0,"layers":[1],"degrees":90}}
+}
+```
+
+- `add` 接受长方体或凸多面体。`cut` 沿用静态切割的参数。`cut_axis` 用 `axis` 和 `plane` 引用当前轴系的切面，两者从零编号。`split_by_axes` 按轴顺序分割。
+- `hide_all`、`show_all`、`invert_visibility` 改变可见性。`hide_negative` 隐藏完全处于指定平面负侧的块。`hide_layers` 默认要求整块落在选层内，设 `any` 为 true 时只需部分层匹配。`hide_containing`、`remove_containing` 接受点坐标数组，命中任意一点即可。位于公共边界上的点会选中相邻两块。
+- 切割、`remove_visible` 和 `remove_bare` 只作用于可见块。隐藏块跟随转层，完工时仍隐藏的块保留选层体积和碰撞体。
+- `turn` 使用层号、联动关系和合法停位，建模过程允许未完成的材料相互穿过。`undo` 只撤销转层。`rotate` 用 `normal`、`pivot` 和 `degrees` 旋转整体，`translate` 用位移向量平移整体，两者同时移动轴系。导入的宏用 `snap` 对齐最近共同停位，固定层不动，`undo_up_to` 最多撤销已有的转层记录。
+- Rust 中通过 `cubex_core::assembly::Builder` 建模，`visible()` 可查看中间几何，`finish()` 返回成品刚体和转轴。桌面端可直接用 `cubex_format::load` 或 `Definition::build` 得到 `Assembly`。构造过程不会写入玩家的 `Session` 事件。
+
 ## 复原判定
 
 定义顶层可设置 `solved`，也可用 `Assembly::with_solved_rule` 指定。每次尝试后，`Session` 都把当前判定记入事件的 `solved` 字段。批量检查另用 `Assembly::is_home()` 验证刚体、转轴坐标系和停位角度全部回到初始状态。对于有特殊目标的谜题，初始状态也可能未满足目标。
@@ -109,7 +136,7 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge
 
 前两种可在刚体上用 `unmarked_axis` 忽略沿指定初始轴的自转。`rigid` 需要至少一个有方向标记的刚体作参照。其他规则只读 `surface` 的贴纸，忽略裸面。图案规则不比较贴纸轮廓或贴图的旋转角，要求每个贴纸的位置与法线组合唯一。
 
-导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。涉及多套不同目标、转动脚本或隐藏面的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
+导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。多套不同目标或保存图案后再次修改几何的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
 
 ```sh
 cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb Bump.xml" A0L1 A1L1 "A1L1'" "A0L1'"

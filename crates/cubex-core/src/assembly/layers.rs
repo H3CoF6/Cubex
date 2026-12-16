@@ -71,7 +71,37 @@ impl Axis {
         Ok(())
     }
 
-    fn angle(
+    pub(super) fn span(&self, lo: f64, hi: f64) -> std::ops::RangeInclusive<usize> {
+        let start = self.distances.partition_point(|d| *d <= lo + EPS);
+        let end = self.distances.partition_point(|d| *d < hi - EPS);
+        start..=end.max(start)
+    }
+
+    pub(super) fn expand(&self, spans: &[std::ops::RangeInclusive<usize>], selected: &mut [bool]) {
+        loop {
+            let mut changed = false;
+            for span in spans {
+                let slice = &mut selected[span.clone()];
+                if slice.contains(&true) && slice.contains(&false) {
+                    slice.fill(true);
+                    changed = true;
+                }
+            }
+            for group in &self.connected {
+                if group.iter().any(|&i| selected[i]) {
+                    for &i in group {
+                        changed |= !selected[i];
+                        selected[i] = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn angle(
         &self,
         motion: &Motion,
         relative: &[usize],
@@ -152,32 +182,10 @@ impl Assembly {
             .zip(&self.poses)
             .map(|(p, pose)| {
                 let (lo, hi) = projection(&p.logical, *pose, normal, pivot);
-                let start = axis.distances.partition_point(|d| *d <= lo + EPS);
-                let end = axis.distances.partition_point(|d| *d < hi - EPS);
-                start..=end.max(start)
+                axis.span(lo, hi)
             })
             .collect();
-        loop {
-            let mut changed = false;
-            for span in &spans {
-                let slice = &mut selected[span.clone()];
-                if slice.contains(&true) && slice.contains(&false) {
-                    slice.fill(true);
-                    changed = true;
-                }
-            }
-            for group in &axis.connected {
-                if group.iter().any(|&i| selected[i]) {
-                    for &i in group {
-                        changed |= !selected[i];
-                        selected[i] = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        axis.expand(&spans, &mut selected);
         let layers: Vec<_> = (0..selected.len()).filter(|&i| selected[i]).collect();
         for &i in &layers {
             if axis.stops[i].is_empty() {

@@ -1,9 +1,9 @@
 //! Versioned, declarative puzzle definitions. The runtime needs no source scripts.
 use cubex_core::{
-    assembly::{Assembly, Axis, LayerTurn, Motion, Part, Selection, SolvedRule},
+    assembly::{Assembly, Axis, Builder, Keep, LayerTurn, Motion, Part, Selection, SolvedRule},
     geometry::Solid,
 };
-use glam::DVec3 as V;
+use glam::{DQuat, DVec3 as V};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -13,7 +13,9 @@ pub struct Definition {
     version: u32,
     #[serde(default, with = "Goal")]
     solved: SolvedRule,
+    #[serde(default)]
     parts: Vec<Body>,
+    builder: Option<Vec<Operation>>,
     #[serde(default)]
     turns: Vec<Layer>,
     #[serde(default)]
@@ -88,10 +90,9 @@ struct Polyhedron {
     stickers: Option<Vec<Option<usize>>>,
 }
 
-#[derive(Default, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Keep {
-    #[default]
+#[derive(Deserialize)]
+#[serde(remote = "Keep", rename_all = "lowercase")]
+enum CutSide {
     Both,
     Negative,
     Positive,
@@ -103,7 +104,7 @@ struct Cut {
     normal: [f64; 3],
     #[serde(default)]
     point: [f64; 3],
-    #[serde(default)]
+    #[serde(default, with = "CutSide")]
     keep: Keep,
     /// Stickers for newly exposed negative and positive halves.
     #[serde(default)]
@@ -111,32 +112,124 @@ struct Cut {
 }
 
 impl Cut {
-    fn apply(self, pieces: Vec<Solid>) -> Result<Vec<Solid>, &'static str> {
-        let n = V::from_array(self.normal)
-            .try_normalize()
-            .ok_or("invalid cut normal")?;
-        let point = V::from_array(self.point);
-        if !point.is_finite() || !n.is_normalized() {
-            return Err("invalid cut plane");
-        }
-        let mut result = Vec::new();
-        for piece in pieces {
-            let halves = piece.split(point, n);
-            let split = halves.len() == 2;
-            for (side, mut half) in halves.into_iter().enumerate() {
-                let positive = if split {
-                    half.0.last_mut().unwrap().sticker = self.stickers[side];
-                    side == 1
+    fn apply(self, builder: &mut Builder) -> Result<(), &'static str> {
+        builder.cut(
+            self.point.into(),
+            self.normal.into(),
+            self.keep,
+            self.stickers,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Add(Shape),
+    Cut(Cut),
+    SplitByAxes,
+    CutAxis {
+        axis: usize,
+        plane: usize,
+        #[serde(default, with = "CutSide")]
+        keep: Keep,
+        #[serde(default)]
+        stickers: [Option<usize>; 2],
+    },
+    HideAll,
+    ShowAll,
+    InvertVisibility,
+    HideNegative {
+        normal: [f64; 3],
+        #[serde(default)]
+        point: [f64; 3],
+    },
+    HideLayers {
+        axis: usize,
+        layers: Vec<usize>,
+        #[serde(default)]
+        any: bool,
+    },
+    HideContaining(Vec<[f64; 3]>),
+    RemoveContaining(Vec<[f64; 3]>),
+    RemoveVisible,
+    RemoveBare,
+    Turn {
+        axis: usize,
+        layers: Vec<usize>,
+        degrees: f64,
+        #[serde(default)]
+        snap: bool,
+    },
+    Undo(usize),
+    UndoUpTo(usize),
+    Translate([f64; 3]),
+    Rotate {
+        normal: [f64; 3],
+        #[serde(default)]
+        pivot: [f64; 3],
+        degrees: f64,
+    },
+}
+
+impl Operation {
+    fn apply(self, b: &mut Builder) -> Result<(), &'static str> {
+        match self {
+            Self::Add(shape) => b.add(solid(shape)?)?,
+            Self::Cut(c) => c.apply(b)?,
+            Self::CutAxis {
+                axis,
+                plane,
+                keep,
+                stickers,
+            } => b.cut_axis(axis, plane, keep, stickers)?,
+            Self::SplitByAxes => b.split_by_axes()?,
+            Self::HideAll => b.set_visible(false),
+            Self::ShowAll => b.set_visible(true),
+            Self::InvertVisibility => b.invert_visibility(),
+            Self::HideNegative { point, normal } => b.hide_negative(point.into(), normal.into())?,
+            Self::HideLayers { axis, layers, any } => b.hide_layers(axis, &layers, any)?,
+            Self::HideContaining(points) => b.hide_where(contains_any(points)?),
+            Self::RemoveContaining(points) => b.remove_where(contains_any(points)?),
+            Self::RemoveVisible => b.remove_where(|_| true),
+            Self::RemoveBare => b.remove_bare(),
+            Self::Turn {
+                axis,
+                layers,
+                degrees,
+                snap,
+            } => {
+                if snap {
+                    b.turn_nearest(axis, &layers, degrees.to_radians())?
                 } else {
-                    (half.center() - point).dot(n) > 0.
-                };
-                if self.keep == Keep::Both || (self.keep == Keep::Positive) == positive {
-                    result.push(half);
+                    b.turn(axis, &layers, degrees.to_radians())?
                 }
             }
+            Self::Undo(n) => b.undo(n)?,
+            Self::UndoUpTo(n) => b.undo(n.min(b.undo_depth()))?,
+            Self::Translate(offset) => b.transform(DQuat::IDENTITY, offset.into())?,
+            Self::Rotate {
+                normal,
+                pivot,
+                degrees,
+            } => {
+                let n = V::from(normal)
+                    .try_normalize()
+                    .ok_or("invalid rotation axis")?;
+                let q = DQuat::from_axis_angle(n, degrees.to_radians());
+                let p = V::from(pivot);
+                b.transform(q, p - q * p)?;
+            }
         }
-        Ok(result)
+        Ok(())
     }
+}
+
+fn contains_any(points: Vec<[f64; 3]>) -> Result<impl Fn(&Solid) -> bool, &'static str> {
+    if points.is_empty() || points.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("invalid construction points");
+    }
+    Ok(move |s: &Solid| points.iter().any(|&p| s.contains(p.into())))
 }
 
 #[derive(Deserialize)]
@@ -163,36 +256,35 @@ struct Layer {
 }
 
 fn solids(shapes: Vec<Shape>) -> Result<Vec<Solid>, &'static str> {
-    shapes
-        .into_iter()
-        .map(|shape| {
-            let b = match shape {
-                Shape::Convex(p) => {
-                    let vs: Vec<_> = p.vertices.into_iter().map(V::from_array).collect();
-                    let stickers = p.stickers.unwrap_or_else(|| vec![None; p.faces.len()]);
-                    if stickers.len() != p.faces.len() {
-                        return Err("expected one sticker per face");
-                    }
-                    return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
-                }
-                Shape::Box(b) => b,
-            };
-            let lo = V::from_array(b.min);
-            let hi = V::from_array(b.max);
-            let extent = hi - lo;
-            if !extent.is_finite() || extent.min_element() <= 1e-9 {
-                return Err("invalid box dimensions");
+    shapes.into_iter().map(solid).collect()
+}
+
+fn solid(shape: Shape) -> Result<Solid, &'static str> {
+    let b = match shape {
+        Shape::Convex(p) => {
+            let vs: Vec<_> = p.vertices.into_iter().map(V::from_array).collect();
+            let stickers = p.stickers.unwrap_or_else(|| vec![None; p.faces.len()]);
+            if stickers.len() != p.faces.len() {
+                return Err("expected one sticker per face");
             }
-            let mut solid = Solid::cube(0.5);
-            for (f, sticker) in solid.0.iter_mut().zip(b.stickers) {
-                f.sticker = sticker;
-                for p in &mut f.vertices {
-                    *p = lo + (*p + V::splat(0.5)) * extent;
-                }
-            }
-            Ok(solid)
-        })
-        .collect()
+            return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
+        }
+        Shape::Box(b) => b,
+    };
+    let lo = V::from_array(b.min);
+    let hi = V::from_array(b.max);
+    let extent = hi - lo;
+    if !extent.is_finite() || extent.min_element() <= 1e-9 {
+        return Err("invalid box dimensions");
+    }
+    let mut solid = Solid::cube(0.5);
+    for (f, sticker) in solid.0.iter_mut().zip(b.stickers) {
+        f.sticker = sticker;
+        for p in &mut f.vertices {
+            *p = lo + (*p + V::splat(0.5)) * extent;
+        }
+    }
+    Ok(solid)
 }
 
 impl Definition {
@@ -208,7 +300,34 @@ impl Definition {
         if self.version != 1 {
             return Err("unsupported Cubex definition version");
         }
+        let mut axes: Vec<_> = self
+            .axes
+            .into_iter()
+            .map(|axis| Axis {
+                normal: V::from_array(axis.normal),
+                pivot: V::from_array(axis.pivot),
+                distances: axis.distances,
+                connected: axis.connected,
+                follow_layer: axis.follow_layer,
+                follow_part: axis.follow_part,
+                stops: axis
+                    .stops
+                    .into_iter()
+                    .map(|row| row.into_iter().map(f64::to_radians).collect())
+                    .collect(),
+            })
+            .collect();
         let mut parts = Vec::new();
+        if let Some(ops) = self.builder {
+            if !self.parts.is_empty() {
+                return Err("choose parts or builder");
+            }
+            let mut builder = Builder::new(axes)?;
+            for op in ops {
+                op.apply(&mut builder)?;
+            }
+            (parts, axes) = builder.finish()?;
+        }
         let mut centers = Vec::new();
         for body in self.parts {
             if !body.cuts.is_empty() || body.remove_bare {
@@ -221,19 +340,18 @@ impl Definition {
                 {
                     return Err("cutting requires one solid without overrides");
                 }
-                let mut pieces = solids(body.surface)?;
-                for cut in body.cuts {
-                    pieces = cut.apply(pieces)?;
+                let mut builder = Builder::default();
+                for shape in body.surface {
+                    builder.add(solid(shape)?)?;
                 }
-                for piece in pieces {
-                    if body.remove_bare && piece.0.iter().all(|f| f.sticker.is_none()) {
-                        continue;
-                    }
-                    parts.push(Part {
-                        logical: vec![piece.clone()],
-                        collision: vec![piece.clone()],
-                        surface: vec![piece],
-                    });
+                for cut in body.cuts {
+                    cut.apply(&mut builder)?;
+                }
+                if body.remove_bare {
+                    builder.remove_bare();
+                }
+                if builder.visible().next().is_some() {
+                    parts.extend(builder.finish()?.0);
                 }
                 continue;
             }
@@ -273,29 +391,12 @@ impl Definition {
                 }
             }
         }
-        let mut result = if self.axes.is_empty() && self.selections.is_empty() {
+        let mut result = if axes.is_empty() && self.selections.is_empty() {
             Assembly::new(parts, moves)?
         } else {
             if !moves.is_empty() {
                 return Err("cannot combine strict and layered moves");
             }
-            let axes = self
-                .axes
-                .into_iter()
-                .map(|axis| Axis {
-                    normal: V::from_array(axis.normal),
-                    pivot: V::from_array(axis.pivot),
-                    distances: axis.distances,
-                    connected: axis.connected,
-                    follow_layer: axis.follow_layer,
-                    follow_part: axis.follow_part,
-                    stops: axis
-                        .stops
-                        .into_iter()
-                        .map(|row| row.into_iter().map(f64::to_radians).collect())
-                        .collect(),
-                })
-                .collect();
             let mut selections = BTreeMap::new();
             for (name, m) in self.selections {
                 let motion = match (m.degrees, m.steps) {
