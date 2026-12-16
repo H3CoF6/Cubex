@@ -137,10 +137,12 @@ impl Assembly {
                 .enumerate()
                 .find(|(i, _)| !self.unmarked.contains_key(i))
                 .is_some_and(|(_, &reference)| self.check_poses(reference)),
-            ColorDirections => self.directions(false),
-            ColorAxes => self.directions(true),
+            ColorDirections => self.direction_conflict(false).is_none(),
+            ColorAxes => self.direction_conflict(true).is_none(),
             PlaneCount(n) => self.plane_count(n),
-            DirectionsOrPlaneCount(n) => self.directions(false) || self.plane_count(n),
+            DirectionsOrPlaneCount(n) => {
+                self.direction_conflict(false).is_none() || self.plane_count(n)
+            }
             MonochromePlanes => self.plane_colors(false),
             DistinctColors => self.plane_colors(true),
             Pattern => self.pattern(false),
@@ -158,12 +160,21 @@ impl Assembly {
         })
     }
 
-    fn directions(&self, opposite: bool) -> bool {
+    /// First conflicting sticker color for a same-direction goal.
+    pub fn conflicting_color(&self) -> Option<usize> {
+        match self.goal.rule {
+            SolvedRule::ColorDirections => self.direction_conflict(false),
+            SolvedRule::ColorAxes => self.direction_conflict(true),
+            _ => None,
+        }
+    }
+
+    fn direction_conflict(&self, opposite: bool) -> Option<usize> {
         let mut normals = BTreeMap::new();
-        self.goal.stickers.iter().all(|s| {
+        self.goal.stickers.iter().find_map(|s| {
             let normal = self.poses[s.part].rotation * s.normal;
             let first = *normals.entry(s.color).or_insert(normal);
-            near(normal, first) || (opposite && near(normal, -first))
+            (!(near(normal, first) || (opposite && near(normal, -first)))).then_some(s.color)
         })
     }
 

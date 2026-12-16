@@ -65,6 +65,14 @@ cargo run -q -p cubex-format --example catalog -- catalog.json
 cargo run -q -p cubex-format --example catalog -- catalog.json Cubic/Bandaged/Bandaged-2/B1.xml R U "U'"
 ```
 
+批量检查区分机械回到初态和满足复原规则。Masterdoderhombus Truncated 的银色（#AAAAAA）、Diametric Hexahedron Pocket 的橙色（#FF6000）、Evil Umbrella 的白色（#FFFFFF）在初态就各自朝向多个方向。这三个 XML 均使用默认同色同向规则，因此初态也会报未复原。检查器会列出冲突颜色。
+
+若正向首步都保持复原，检查器会尝试双向动作，最多搜索 4 步、5000 次尝试，并验证逆转。例如 Jet Diamond 的前三步可打乱，后三步回到初态。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other forms/Platonic solids/Octahedron/Face Turning/Jet Diamond.xml" A0L0 "A2L0'" A1L0 "A1L0'" A2L0 "A0L0'"
+```
+
 B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模型可用 `2R` 选右起第二层，`Rw` 选右侧两层，`3Rw` 选右侧三层，`2-3R` 同时选右起第二、三层。选层跨过连体块时需要显式选择更宽的范围。
 
 导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。

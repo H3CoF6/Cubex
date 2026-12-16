@@ -1,4 +1,4 @@
-use cubex_core::{Puzzle, Session};
+use cubex_core::{Puzzle, Session, assembly::Assembly};
 use cubex_format::Definition;
 use serde::Deserialize;
 
@@ -12,6 +12,8 @@ struct Entry {
     source: String,
     definition: Option<Definition>,
     geometry_skip: Option<String>,
+    #[serde(default)]
+    palette: Vec<String>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,15 +50,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut reversed = 0;
         let mut invalid = 0;
         let mut left_goal = 0;
+        let mut multi_step = 0;
         'models: for entry in catalog.puzzles {
             let Some(definition) = entry.definition else {
                 continue;
             };
-            let candidates: Vec<_> = definition
-                .move_names()
-                .filter(|s| !s.ends_with('\''))
-                .map(str::to_owned)
-                .collect();
+            let actions: Vec<_> = definition.move_names().map(str::to_owned).collect();
             let puzzle = match definition.build() {
                 Ok(puzzle) => puzzle,
                 Err(e) => {
@@ -68,12 +67,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             count += 1;
             let initial = puzzle.is_solved();
             if !initial {
-                eprintln!("initially unsolved: {}", entry.source);
+                let conflict = puzzle
+                    .conflicting_color()
+                    .and_then(|i| entry.palette.get(i))
+                    .map(|rgb| format!(" (#{rgb} faces multiple directions)"))
+                    .unwrap_or_default();
+                eprintln!("initially unsolved: {}{conflict}", entry.source);
             }
             let mut moved = false;
             let mut left = false;
-            for face in candidates {
-                if let Some(next) = puzzle.attempt(&face) {
+            for face in actions.iter().filter(|name| !name.ends_with('\'')) {
+                if let Some(next) = puzzle.attempt(face) {
                     left = initial && !next.is_solved();
                     if !next
                         .attempt(&format!("{face}'"))
@@ -94,7 +98,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reversed += 1;
                 left_goal += usize::from(left);
                 if initial && !left {
-                    eprintln!("all tested openings preserve goal: {}", entry.source);
+                    // Some shapes require several turns before any color splits.
+                    let mut budget = 5000;
+                    let mut path = vec![];
+                    if (1..=4)
+                        .any(|depth| find_exit(&puzzle, &actions, &mut budget, &mut path, depth))
+                    {
+                        let mut check = Session::new(puzzle);
+                        for name in &path {
+                            check.play(name.clone());
+                        }
+                        for name in path.iter().rev() {
+                            let inverse = name
+                                .strip_suffix('\'')
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("{name}'"));
+                            if check.play(inverse).outcome != cubex_core::Outcome::Applied {
+                                eprintln!("{}: cannot reverse {}", entry.source, path.join(" "));
+                                invalid += 1;
+                                continue 'models;
+                            }
+                        }
+                        if !check.puzzle().is_home() || !check.is_solved() {
+                            eprintln!("{}: failed round trip {}", entry.source, path.join(" "));
+                            invalid += 1;
+                            continue 'models;
+                        }
+                        multi_step += 1;
+                        eprintln!(
+                            "additional verified path: {} {}",
+                            entry.source,
+                            path.join(" ")
+                        );
+                    } else {
+                        eprintln!(
+                            "no exit found within four moves and 5000 attempts: {}",
+                            entry.source
+                        );
+                    }
                 }
             } else {
                 invalid += 1;
@@ -102,11 +143,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!(
-            "{count} models loaded, {reversed} round trips, {left_goal} openings left the solved state"
+            "{count} models loaded, {reversed} round trips, {left_goal} openings left the solved state, {multi_step} additional paths verified"
         );
         if invalid > 0 {
             return Err(format!("{invalid} invalid models").into());
         }
     }
     Ok(())
+}
+
+fn find_exit(
+    p: &Assembly,
+    actions: &[String],
+    budget: &mut usize,
+    path: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    for name in actions {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(next) = p.attempt(name) else {
+            continue;
+        };
+        path.push(name.clone());
+        if !next.is_solved() || find_exit(&next, actions, budget, path, depth - 1) {
+            return true;
+        }
+        path.pop();
+    }
+    false
 }
