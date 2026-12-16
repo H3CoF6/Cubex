@@ -113,12 +113,19 @@ fn puppet_surface_and_directional_collision() {
     let parts = home.observe();
     assert_eq!(parts.len(), 20);
     let mut tiles = [0; 6];
+    let mut covered = [0; 6];
     for f in parts.iter().flat_map(|p| &p.0) {
         if let Some(i) = f.sticker {
-            tiles[i] += 1;
+            let depth = f.normal.dot(f.vertices[0]);
+            if depth == 1.5 && f.normal.element_sum() < 0. {
+                covered[i] += 1;
+            } else {
+                tiles[i] += 1;
+            }
         }
     }
     assert_eq!(tiles, [16; 6]);
+    assert_eq!(covered, [0, 5, 5, 0, 5, 0]);
     let puzzle = home.attempt(&"u".into()).unwrap();
     assert!(puzzle.preview("R").is_ok());
     assert!(puzzle.preview("R2").is_ok());

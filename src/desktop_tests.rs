@@ -203,3 +203,24 @@ fn puppet_front_seams_follow_rigid_pieces() {
     assert_eq!(image.pixel(240, 120).unwrap(), blue);
     assert_ne!(image.pixel(160, 120).unwrap(), blue);
 }
+
+#[test]
+fn puppet_turns_reveal_covered_white_edge() {
+    let board = Board::load(1)
+        .attempt(&"u".into())
+        .unwrap()
+        .attempt(&"R".into())
+        .unwrap();
+    let cam = Camera {
+        q: DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2),
+        zoom: 1.,
+    };
+    let origin = egui::pos2(240., 240.);
+    let scene = Scene::new(&board.observe(), cam, origin, 80., None, &scene::PALETTE);
+    let point = V::new(0., -1.5, -1.);
+    let pixel = origin + cam.vector(point) * 80.;
+    assert!(scene.pick(pixel).unwrap().point.distance(point) < 1e-5);
+    let image = tiny_skia::Pixmap::decode_png(&scene.png(480).unwrap()).unwrap();
+    let color = image.pixel(pixel.x as u32, pixel.y as u32).unwrap();
+    assert!(color.red() > 190 && color.green() > 190 && color.blue() > 190);
+}

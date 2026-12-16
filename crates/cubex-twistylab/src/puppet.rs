@@ -51,7 +51,8 @@ fn cube(center: V) -> Solid {
     solid
 }
 
-fn part(logical: Vec<Solid>, cells: &[[i32; 3]], palette: &BTreeMap<[i32; 3], usize>) -> Part {
+fn part(logical: Vec<Solid>, piece: &Piece, palette: &BTreeMap<[i32; 3], usize>) -> Part {
+    let cells = &piece.cells;
     let mut collision = Vec::new();
     let mut faces = Vec::new();
     for &cell in cells {
@@ -63,10 +64,13 @@ fn part(logical: Vec<Solid>, cells: &[[i32; 3]], palette: &BTreeMap<[i32; 3], us
                 continue;
             }
             let mut face = f.clone();
-            face.sticker = adjacent
-                .iter()
-                .any(|v| !(-2..=1).contains(v))
-                .then(|| palette[&f.normal.as_ivec3().to_array()]);
+            // A centre or edge can start underneath a different piece's
+            // overhang. Its sticker directions belong to the piece itself.
+            let direction = f.normal.as_ivec3().to_array();
+            face.sticker = piece
+                .faces
+                .contains(&direction)
+                .then(|| palette[&direction]);
             // Adjacent exterior tiles of one rigid piece form one sticker,
             // including the L-shaped patches around the small edge pieces.
             if face.sticker.is_some() {
@@ -77,7 +81,9 @@ fn part(logical: Vec<Solid>, cells: &[[i32; 3]], palette: &BTreeMap<[i32; 3], us
                     .enumerate()
                 {
                     let neighbor = center + (b - a).cross(f.normal);
-                    if cells.contains(&neighbor.as_ivec3().to_array()) {
+                    if cells.contains(&neighbor.as_ivec3().to_array())
+                        && !cells.contains(&(neighbor + f.normal).as_ivec3().to_array())
+                    {
                         face.hidden_edges.push(i);
                     }
                 }
@@ -276,7 +282,7 @@ pub fn puppet(input: &str) -> Result<Assembly> {
         if ids.len() == 1 {
             centers.push((parts.len(), vec(p.faces[0])));
         }
-        parts.push(part(logical, &p.cells, &indices));
+        parts.push(part(logical, p, &indices));
         poses.push(q);
     }
     if !bound || placed.len() != 54 || parts.len() != 20 || centers.len() != 3 {
