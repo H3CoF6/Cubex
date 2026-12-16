@@ -32,6 +32,27 @@ class Geometry(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 round_part(env, ET.Element("Circle", {"Radius": "1", key: value}), lambda c: c)
 
+    def test_uncolored_stock_faces(self):
+        root = ET.fromstring("""
+          <xml>
+            <Axes PlaneDistances="0" TurningAngles="Pi/2">
+              <Axis NormVector="0;0;1"/>
+            </Axes>
+            <Figure><Part><Vertices>
+              <Add Vector="0;0;0"/><Add Vector="1;0;0"/>
+              <Add Vector="0;1;0"/><Add Vector="0;0;1"/>
+            </Vertices><Faces>
+              <Face Color="-1" VertexIndexes="0;1;2"/>
+              <Face Color="-1" VertexIndexes="0;1;3"/>
+              <Face Color="-1" VertexIndexes="0;2;3"/>
+              <Face Color="-1" VertexIndexes="1;2;3"/>
+            </Faces></Part></Figure>
+          </xml>""")
+        definition, colors = planar(root, Path("."))
+        self.assertEqual(colors, [])
+        self.assertEqual(definition["parts"][0]["surface"][0]["stickers"],
+                         [None, None, None, None])
+
     def test_face_masks(self):
         node = ET.fromstring("""
             <Part><Vertices>

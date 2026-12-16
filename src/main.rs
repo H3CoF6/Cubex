@@ -43,6 +43,60 @@ pub const CUBES: &[CubeSpec] = &[
         size: "Bagua · 45°",
         keywords: "dayan bagua da yan ba gua 大雁八卦魔方 异形 pcubes",
     },
+    CubeSpec {
+        id: "skewb",
+        name: "斜转魔方",
+        size: "Skewb · 120°",
+        keywords: "skewb 斜转魔方 异形 pcubes",
+    },
+    CubeSpec {
+        id: "pyraminx",
+        name: "金字塔魔方",
+        size: "Pyraminx · 120°",
+        keywords: "pyraminx 金字塔魔方 异形 pcubes",
+    },
+    CubeSpec {
+        id: "megaminx",
+        name: "五魔方",
+        size: "Megaminx · 12 色",
+        keywords: "megaminx 五魔方 十二面体 异形 pcubes",
+    },
+    CubeSpec {
+        id: "mastermorphix",
+        name: "变形金字塔",
+        size: "Mastermorphix · 四面体",
+        keywords: "mastermorphix morphix 变形金字塔 异形 pcubes",
+    },
+    CubeSpec {
+        id: "axis",
+        name: "轴魔方",
+        size: "Axis Cube · 异形三阶",
+        keywords: "axis cube 轴魔方 异形三阶 pcubes",
+    },
+    CubeSpec {
+        id: "mirror",
+        name: "镜面魔方",
+        size: "Mirror Cube · 单色",
+        keywords: "mirror cube bump 镜面魔方 异形三阶 pcubes",
+    },
+    CubeSpec {
+        id: "ghost",
+        name: "鬼魔方",
+        size: "Ghost Cube · 单色",
+        keywords: "ghost cube 鬼魔方 异形三阶 pcubes",
+    },
+    CubeSpec {
+        id: "curvy",
+        name: "曲线直升机",
+        size: "Curvy Copter · 摇移",
+        keywords: "curvy copter 曲线直升机 直升机魔方 异形 pcubes",
+    },
+    CubeSpec {
+        id: "helicopter",
+        name: "直升机魔方",
+        size: "Helicopter Cube · 摇移",
+        keywords: "helicopter cube 直升机魔方 异形 pcubes",
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

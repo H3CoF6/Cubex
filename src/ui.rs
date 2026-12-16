@@ -513,18 +513,16 @@ impl Cubex {
         }
         let scale = r.width().min(r.height()) * 0.94 / 5.94 * self.cam.zoom;
 
-        let pcubes_palette = [
-            C::from_rgb(200, 0, 0),
-            C::from_rgb(255, 128, 10),
-            C::from_rgb(0, 0, 200),
-            C::from_rgb(0, 150, 0),
-            C::YELLOW,
-            C::WHITE,
-        ];
-        let (unit, palette) = match self.session.puzzle() {
-            Board::Classic(_) => (scale, &scene::PALETTE),
-            Board::Puppet(_) => (scale * 0.64, &scene::PALETTE),
-            Board::Wall(_) | Board::Bagua(_) => (scale * 3., &pcubes_palette),
+        let custom_palette = self
+            .session
+            .puzzle()
+            .palette()
+            .map(|colors| colors.into_iter().map(|[r, g, b]| C::from_rgb(r, g, b)).collect::<Vec<_>>());
+        let palette = custom_palette.as_deref().unwrap_or(&scene::PALETTE);
+        let unit = match self.session.puzzle() {
+            Board::Classic(_) => scale,
+            Board::Puppet(_) => scale * 0.64,
+            Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => scale * 3.,
         };
         let parts = self.session.observe();
         if let Some(pos) = ptr.interact_pos() {
@@ -549,21 +547,28 @@ impl Cubex {
                 let delta = pos - d.start;
                 if let Some(hit) = d.hit {
                     if delta.length() > 6. || d.locked.is_some() {
-                        let (axis, tangent) =
-                            *d.locked.get_or_insert_with(|| hit.drag(self.cam, delta, self.session.puzzle().frame()));
-                        let distance = delta.dot(tangent) / (scale * 1.25);
-                        let half = ui.input(|i| i.key_down(Key::Space));
-                        let board = self.session.puzzle();
-                        self.preview = None;
-                        self.blocked = None;
-                        if let Some(name) = board.drag_name(axis, hit.point, distance > 0., half) {
-                            match board.plan(&name) {
-                                Ok(path) if path.moving.contains(&hit.part) => {
-                                    let angle = path.angle * f64::from(distance.abs().min(1.));
-                                    self.preview = Some((path, angle));
+                        if d.locked.is_none() {
+                            d.locked = hit.drag_axis(
+                                self.cam,
+                                delta,
+                                &self.session.puzzle().drag_axes(),
+                            );
+                        }
+                        if let Some((axis, tangent)) = d.locked {
+                            let distance = delta.dot(tangent) / (scale * 1.25);
+                            let half = ui.input(|i| i.key_down(Key::Space));
+                            let board = self.session.puzzle();
+                            self.preview = None;
+                            self.blocked = None;
+                            if let Some(name) = board.drag_name(axis, hit.point, distance > 0., half) {
+                                match board.plan(&name) {
+                                    Ok(path) if path.moving.contains(&hit.part) => {
+                                        let angle = path.angle * f64::from(distance.abs().min(1.));
+                                        self.preview = Some((path, angle));
+                                    }
+                                    Ok(_) => {}
+                                    Err(reason) => self.blocked = Some((name, reason)),
                                 }
-                                Ok(_) => {}
-                                Err(reason) => self.blocked = Some((name, reason)),
                             }
                         }
                     }

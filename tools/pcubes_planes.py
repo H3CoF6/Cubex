@@ -449,6 +449,8 @@ def translate(root, figures, puzzle_dir=None):
         rgb = expr.strip().upper()
         if not re.fullmatch("[0-9A-F]{6}", rgb):
             rgb = env.value(expr)
+        if isinstance(rgb, (int, float)) and rgb == -1:
+            return None
         if not isinstance(rgb, str):
             raise Unsupported("invalid face color")
         if rgb not in palette:

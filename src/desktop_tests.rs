@@ -50,7 +50,13 @@ fn wall_drag_and_keyboard_round_trip() {
     let hit = scene
         .pick(origin + cam.vector(V::new(-0.41, 0.24, 0.5)) * 300.)
         .unwrap();
-    let (axis, dir) = hit.drag(cam, cam.vector(V::Y) * 50., DQuat::IDENTITY);
+    let (axis, dir) = hit
+        .drag_axis(
+            cam,
+            cam.vector(V::Y) * 50.,
+            &app.session.puzzle().drag_axes(),
+        )
+        .unwrap();
     let name = app
         .session
         .puzzle()
@@ -256,13 +262,122 @@ fn bagua_tracks_middle_layer_frame() {
     let parts = moved.observe();
     let scene = Scene::new(&parts, cam, origin, 500., None, &scene::PALETTE);
     let hit = scene.pick(origin).unwrap();
-    let (axis, dir) = hit.drag(cam, egui::vec2(50., 0.), frame);
+    let (axis, dir) = hit
+        .drag_axis(cam, egui::vec2(50., 0.), &moved.drag_axes())
+        .unwrap();
     assert_eq!(axis, 1);
     let name = moved.drag_name(axis, hit.point, dir.x > 0., false).unwrap();
     assert_eq!(name, "A2L1'");
     assert!(moved.plan(&name).unwrap().moving.contains(&hit.part));
     let restored = moved.attempt(&"A0L1'".into()).unwrap();
     assert!(matches!(restored,Board::Bagua(a) if a.is_home()));
+}
+
+fn invert_move(name: &str) -> String {
+    match name.strip_suffix('\'') {
+        Some(base) => base.to_string(),
+        None => format!("{name}'"),
+    }
+}
+
+#[test]
+fn pcubes_classics_offer_direct_drag_moves() {
+    let cam = Camera::default();
+    let origin = egui::pos2(300., 300.);
+    let expected_palette = [6, 4, 12, 4, 6, 1, 1, 6, 6];
+    for (offset, expect) in expected_palette.into_iter().enumerate() {
+        let index = 4 + offset;
+        let board = Board::load(index);
+        let palette = board.palette().unwrap();
+        assert_eq!(palette.len(), expect, "{index}");
+        let colors: Vec<_> = palette
+            .into_iter()
+            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+            .collect();
+        let parts = board.observe();
+        assert!(!parts.is_empty(), "{index}");
+        assert!(board.is_solved(), "{index}");
+        let scene = Scene::new(&parts, cam, origin, 160., None, &colors);
+        let mut found = false;
+        'surfaces: for surface in &parts {
+            for face in &surface.solid.0 {
+                if face.sticker.is_none() || (cam.q * face.normal).z < 0.25 {
+                    continue;
+                }
+                let center = face.vertices.iter().sum::<V>() / face.vertices.len() as f64;
+                let screen = origin + cam.vector(center) * 160.;
+                let Some(hit) = scene.pick(screen) else {
+                    continue;
+                };
+                if hit.part != surface.part || hit.point.distance(center) > 1e-4 {
+                    continue;
+                }
+                for delta in [
+                    egui::vec2(60., 0.),
+                    egui::vec2(-60., 0.),
+                    egui::vec2(0., 60.),
+                    egui::vec2(0., -60.),
+                    egui::vec2(60., 60.),
+                    egui::vec2(60., -60.),
+                ] {
+                    let Some((axis, tangent)) = hit.drag_axis(cam, delta, &board.drag_axes())
+                    else {
+                        continue;
+                    };
+                    let positive = tangent.dot(delta) > 0.;
+                    let Some(name) = board.drag_name(axis, hit.point, positive, false) else {
+                        continue;
+                    };
+                    let Ok(path) = board.plan(&name) else {
+                        continue;
+                    };
+                    assert!(path.moving.contains(&hit.part), "{index} {name}");
+                    let moved = board.attempt(&name).unwrap();
+                    let back = moved.attempt(&invert_move(&name)).unwrap();
+                    assert!(back.is_solved(), "{index} {name}");
+                    found = true;
+                    break 'surfaces;
+                }
+            }
+        }
+        assert!(found, "no direct drag move for cube {index}");
+        println!("cube {index}: {expect} colors, {} parts", parts.len());
+    }
+}
+
+#[test]
+fn pcubes_classics_render_offscreen() {
+    let cam = Camera::default();
+    let origin = egui::pos2(160., 160.);
+    for index in 4..=12 {
+        let board = Board::load(index);
+        let palette: Vec<_> = board
+            .palette()
+            .unwrap()
+            .into_iter()
+            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+            .collect();
+        let scene = Scene::new(&board.observe(), cam, origin, 90., None, &palette);
+        let image = tiny_skia::Pixmap::decode_png(&scene.png(320).unwrap()).unwrap();
+        let visible = (0..320)
+            .flat_map(|y| (0..320).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.pixel(x, y).is_some_and(|p| p.alpha() > 0))
+            .count();
+        assert!(
+            visible > 1000,
+            "cube {index} rendered only {visible} pixels"
+        );
+    }
+}
+
+#[test]
+fn jumbling_drag_advances_to_the_next_stop() {
+    let board = Board::load(11);
+    let path = board.plan("A0L0~'").unwrap();
+    assert!((path.angle.to_degrees() - 70.52877936550931).abs() < 1e-6);
+    let moved = board.attempt(&"A0L0~'".into()).unwrap();
+    let back = moved.attempt(&"A0L0~".into()).unwrap();
+    assert!(back.is_solved());
 }
 
 #[test]

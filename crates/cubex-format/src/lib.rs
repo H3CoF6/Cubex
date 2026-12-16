@@ -22,6 +22,9 @@ pub struct Definition {
     axes: Vec<LayerAxis>,
     #[serde(default)]
     selections: BTreeMap<String, LayerMove>,
+    /// Optional host-side sticker colors (RRGGBB). Geometry does not depend on them.
+    #[serde(default)]
+    palette: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -557,7 +560,16 @@ impl Definition {
 
 /// Load a standalone JSON definition. A catalog entry uses the same definition type.
 pub fn load(json: &str) -> Result<Assembly, Box<dyn std::error::Error>> {
-    Ok(serde_json::from_str::<Definition>(json)?.build()?)
+    Ok(load_with_palette(json)?.0)
+}
+
+/// Load a definition together with its optional RRGGBB sticker palette.
+pub fn load_with_palette(
+    json: &str,
+) -> Result<(Assembly, Vec<String>), Box<dyn std::error::Error>> {
+    let definition: Definition = serde_json::from_str(json)?;
+    let palette = definition.palette.clone();
+    Ok((definition.build()?, palette))
 }
 
 #[cfg(test)]

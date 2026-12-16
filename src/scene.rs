@@ -45,17 +45,32 @@ pub struct Hit {
     pub point: V,
 }
 impl Hit {
-    pub fn drag(self, cam: Camera, delta: Vec2, frame: DQuat) -> (usize, Vec2) {
-        // A tangent to the touched face determines the axis and direction.
-        let (axis, v) = V::AXES
-            .into_iter()
-            .enumerate()
-            .map(|(i, a)| (i, frame * a))
-            .filter(|(_, a)| self.normal.dot(*a).abs() < 0.7)
-            .map(|(i, a)| (i, cam.vector(a.cross(self.normal)).normalized()))
-            .max_by(|(_, a), (_, b)| a.dot(delta).abs().total_cmp(&b.dot(delta).abs()))
-            .unwrap();
-        (axis, v)
+    /// Choose the rotation axis whose local velocity at the grabbed point best
+    /// matches the drag direction. This works for off-axis and vertex-turning
+    /// puzzles as well as slices of an ordinary cube.
+    pub fn drag_axis(
+        self,
+        cam: Camera,
+        delta: Vec2,
+        axes: &[(usize, V, V)],
+    ) -> Option<(usize, Vec2)> {
+        let length = delta.length();
+        if length < 1e-6 {
+            return None;
+        }
+        axes.iter()
+            .filter_map(|&(id, axis, pivot)| {
+                let speed = cam.vector(axis.cross(self.point - pivot));
+                let len = speed.length();
+                if !len.is_finite() || len < 1e-6 {
+                    return None;
+                }
+                let tangent = speed / len;
+                let alignment = tangent.dot(delta) / length;
+                Some((id, tangent, alignment.abs()))
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(id, tangent, _)| (id, tangent))
     }
 }
 

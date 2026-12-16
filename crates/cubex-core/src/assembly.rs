@@ -60,6 +60,13 @@ struct Pose {
     offset: V,
 }
 
+/// A layer axis in its current world frame.
+pub struct LayerAxisView {
+    pub normal: V,
+    pub pivot: V,
+    pub distances: Vec<f64>,
+}
+
 /// The checked path in world coordinates, including any coupled layers.
 #[derive(Debug)]
 pub struct TurnPlan {
@@ -205,6 +212,22 @@ impl Assembly {
     /// Rotation of the layer axes relative to the initial puzzle frame.
     pub fn frame_rotation(&self) -> DQuat {
         self.frame.rotation
+    }
+
+    /// Current world placement of each layered axis for geometric picking.
+    pub fn layer_axes(&self) -> Vec<LayerAxisView> {
+        let Some(rules) = &self.rules else {
+            return Vec::new();
+        };
+        rules
+            .axes
+            .iter()
+            .map(|axis| LayerAxisView {
+                normal: self.frame.rotation * axis.normal,
+                pivot: self.frame.apply(axis.pivot),
+                distances: axis.distances.clone(),
+            })
+            .collect()
     }
 
     /// Restore the initial mechanical state. A custom goal may be unsatisfied there.
