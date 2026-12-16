@@ -243,6 +243,15 @@ def solved_rule(root):
     raise Unsupported(f"unsupported CheckSolved: {name}")
 
 
+def bind_arguments(node, env, reserved):
+    for key, expr in node.attrib.items():
+        if key in reserved:
+            continue
+        if not re.fullmatch(r"[A-Za-z_]\w*", key):
+            raise Unsupported("invalid geometry argument")
+        env.values[key.lower()] = env.value(expr)
+
+
 def expand(section, env, figures, macros, depth=0):
     """Inline geometry macros in source order, sharing variables as pCubes does."""
     if depth > 32:
@@ -258,23 +267,21 @@ def expand(section, env, figures, macros, depth=0):
             if not names or len(node) or any(name not in macros for name in names):
                 raise Unsupported("unknown geometry macro")
             repeat = integer(env.scalar(node.get("Repeat", "1")))
-            for key, expr in node.attrib.items():
-                if key not in ("Repeat", "MacroName"):
-                    if not re.fullmatch(r"[A-Za-z_]\w*", key):
-                        raise Unsupported("invalid macro argument")
-                    env.values[key.lower()] = env.value(expr)
+            bind_arguments(node, env, ("Repeat", "MacroName"))
             for _ in range(repeat):
                 for name in names:
                     env.consume()
                     yield from expand(macros[name], env, figures, macros, depth+1)
         elif node.tag == "LoadFrom":
-            check(node, "File")
+            if len(node):
+                raise Unsupported("nested LoadFrom content")
             path = node.get("File", "")
             if not re.fullmatch(r"Figures\\[\w ()-]+\.xml", path, re.I):
                 raise Unsupported("custom figure include")
             file = figures / path.split("\\")[-1]
             if file.resolve().parent != figures.resolve():
                 raise Unsupported("invalid figure")
+            bind_arguments(node, env, ("File",))
             yield from expand(ET.parse(file).getroot(), env, figures, macros, depth+1)
         elif node.tag == "Script":
             check(node)

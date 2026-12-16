@@ -1,13 +1,34 @@
 import math
 from pathlib import Path
 import unittest
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from pcubes_expr import Environment, Unsupported
-from pcubes_planes import planar
+from pcubes_planes import expand, planar
 
 
 class Expressions(unittest.TestCase):
+    def test_repeated_template_dimensions_and_colors(self):
+        with TemporaryDirectory() as directory:
+            figures = Path(directory)
+            (figures / "Box.xml").write_text(
+                '<xml><Script>extent := width * 2;</Script><Part/></xml>',
+                encoding="utf-8")
+            env = Environment()
+            env.script("D := 0.25; red := 'FF0000';")
+            figure = ET.fromstring(r"""
+                <Figure>
+                  <LoadFrom File="Figures\Box.xml" Width="D" Color="red"/>
+                  <LoadFrom File="Figures\Box.xml" Width="D * 3" Color="'FFFFFF'"/>
+                </Figure>""")
+            boxes = [(env.scalar("extent"), env.value("color"))
+                     for _ in expand(figure, env, figures, {})]
+            self.assertEqual(boxes, [(0.5, "FF0000"), (1.5, "FFFFFF")])
+            figure[0].set("Width", "undefined")
+            with self.assertRaises(Unsupported):
+                list(expand(figure, env, figures, {}))
+
     def test_levels_and_arrays(self):
         env = Environment()
         env.script("""
