@@ -120,3 +120,62 @@ fn invalid_axis_metadata_is_rejected_at_load_time() {
         assert!(load(&LINKED.replace(before, after)).is_err());
     }
 }
+
+#[test]
+fn checkpoint_preserves_moving_frame_stops_and_blocked_attempts() {
+    use cubex_core::{
+        Outcome, Session,
+        assembly::{Replay, ReplayError, Snapshot},
+    };
+    let home = load(PUZZLE).unwrap();
+    let moved = home
+        .attempt(&"X".into())
+        .unwrap()
+        .attempt(&"Y".into())
+        .unwrap();
+    let id = "irregular@1";
+    let snapshot = moved.snapshot(id);
+    let saved = serde_json::to_value(&snapshot).unwrap();
+    let restored = home
+        .restore(id, &serde_json::from_value(saved.clone()).unwrap())
+        .unwrap();
+    let next = restored.plan("Y").unwrap();
+    assert!(next.axis.distance(V::Z) < 1e-9);
+    assert!(next.pivot.distance(-V::Y * 0.25) < 1e-9);
+    assert!((next.angle.to_degrees() - 90.).abs() < 1e-8);
+    let mut live = Session::new(moved);
+    for action in ["Y'", "Q", "X'"] {
+        live.play(action.into());
+    }
+    assert_eq!(live.events()[1].outcome, Outcome::Blocked);
+    assert!(live.puzzle().is_home());
+    let record = Replay::new(snapshot, live.events());
+    let json = serde_json::to_string(&record).unwrap();
+    let replay: Replay = serde_json::from_str(&json).unwrap();
+    let checked = replay.verify(id, &home).unwrap();
+    assert_eq!(checked.events(), live.events());
+    assert!(checked.puzzle().is_home());
+    assert!(matches!(
+        replay.verify("irregular@2", &home),
+        Err(ReplayError::Initial(_))
+    ));
+    let mut bad: serde_json::Value = serde_json::from_str(&json).unwrap();
+    bad["events"][1]["outcome"] = serde_json::json!("Applied");
+    let altered: Replay = serde_json::from_value(bad).unwrap();
+    assert!(matches!(
+        altered.verify(id, &home),
+        Err(ReplayError::Diverged { index: 1, .. })
+    ));
+    for (key, value) in [
+        ("/phases/1/1", serde_json::json!(0.123)),
+        ("/parts", serde_json::json!([])),
+        ("/frame/rotation", serde_json::json!([0, 0, 0, 0])),
+    ] {
+        let mut invalid = saved.clone();
+        *invalid.pointer_mut(key).unwrap() = value;
+        assert!(
+            home.restore(id, &serde_json::from_value::<Snapshot>(invalid).unwrap())
+                .is_err()
+        );
+    }
+}

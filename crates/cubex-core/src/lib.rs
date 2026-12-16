@@ -17,14 +17,14 @@ pub trait Puzzle: Sized {
     fn attempt(&self, action: &Self::Action) -> Option<Self>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     Applied,
     Blocked,
 }
 
 /// The index in the session's event stream gives the order, including failed tries.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Event<A> {
     pub action: A,
     pub outcome: Outcome,

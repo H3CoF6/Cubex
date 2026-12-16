@@ -71,6 +71,18 @@ impl Axis {
         Ok(())
     }
 
+    pub(super) fn accepts_phases(&self, phases: &[f64]) -> bool {
+        phases.len() == self.stops.len()
+            && phases.iter().zip(&self.stops).all(|(&angle, stops)| {
+                (0.0..=TAU).contains(&angle)
+                    && if stops.is_empty() {
+                        near_zero(angle)
+                    } else {
+                        stops.iter().any(|&s| near_zero(angle - s))
+                    }
+            })
+    }
+
     pub(super) fn span(&self, lo: f64, hi: f64) -> std::ops::RangeInclusive<usize> {
         let start = self.distances.partition_point(|d| *d <= lo + EPS);
         let end = self.distances.partition_point(|d| *d < hi - EPS);

@@ -49,6 +49,12 @@ cargo run -q -p cubex-twistylab --example play -- --geometry --solved R u "R'" "
 
 第一步 `R` 会跨过连体块。完成 `u` 后，`R'` 和 `R2'` 起转就会碰到另一块，`R2` 能转过去。输出的接触角使用度数。模型保留外层方格的完整尺寸，收窄了内层碰撞体以预留转动空间。分享码没有实物倒角和装配间隙，接触角只适用于这个模型。
 
+## Assembly 快照与回放
+
+宿主在创建会话前调用 `assembly.snapshot("模型名@定义版本")` 保存初态。快照包含零件位姿、随动坐标系和各层停位相角。对局结束后用 `Replay::new(initial, session.events())` 收集有方向的动作、成功或受阻结果及每步复原状态。快照和回放均可用 serde_json 保存。
+
+读取时由宿主加载同版定义，调用 `assembly.restore(id, &snapshot)` 恢复局面，或调用 `replay.verify(id, &assembly)` 重放并返回会话。结果不一致时返回首个差异的事件下标，从零开始。版本标识由宿主管理，恢复检查数据结构和数值，不验证局面的可达性。参见[随动轴与受阻回放测试](crates/cubex-format/tests/layers.rs)。
+
 ## pCubes 几何导入
 
 使用 `--geometry` 把支持的连体魔方和平面切割模型写入目录条目的 `definition` 字段。下列命令依次生成目录、批量检查试转和逆转、在 B1 上试转。
