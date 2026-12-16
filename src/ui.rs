@@ -2,7 +2,7 @@ use super::*;
 use egui::{Color32 as C, *};
 use icons::Icon;
 use scene::Scene;
-use std::f64::consts::FRAC_PI_2;
+
 
 const SIDEBAR_COLLAPSED: f32 = 60.;
 const SIDEBAR_EXPANDED: f32 = 216.;
@@ -513,6 +513,20 @@ impl Cubex {
         }
         let scale = r.width().min(r.height()) * 0.94 / 5.94 * self.cam.zoom;
 
+        let wall_palette = [
+            C::from_rgb(200, 0, 0),
+            C::from_rgb(255, 128, 10),
+            C::from_rgb(0, 0, 200),
+            C::from_rgb(0, 150, 0),
+            C::YELLOW,
+            C::WHITE,
+        ];
+        let (unit, palette) = match self.session.puzzle() {
+            Board::Classic(_) => (scale, &scene::PALETTE),
+            Board::Puppet(_) => (scale * 0.64, &scene::PALETTE),
+            Board::Wall(_) => (scale * 3., &wall_palette),
+        };
+        let parts = self.session.observe();
         if let Some(pos) = ptr.interact_pos() {
             if r.contains(pos)
                 && ptr.any_pressed()
@@ -521,8 +535,7 @@ impl Cubex {
                 && self.phase != Phase::Scrambling
             {
                 let hit = if ptr.primary_down() {
-                    let parts = self.session.observe();
-                    Scene::new(&parts, self.cam, center, scale, None).pick(pos)
+                    Scene::new(&parts, self.cam, center, unit, None, palette).pick(pos)
                 } else {
                     None
                 };
@@ -536,11 +549,23 @@ impl Cubex {
                 let delta = pos - d.start;
                 if let Some(hit) = d.hit {
                     if delta.length() > 6. || d.locked.is_some() {
-                        let (turn, tangent) =
+                        let (axis, tangent) =
                             *d.locked.get_or_insert_with(|| hit.drag(self.cam, delta));
-                        let angle = (delta.dot(tangent) / (scale * 1.25)).clamp(-1., 1.) as f64
-                            * FRAC_PI_2;
-                        self.preview = Some((turn, angle));
+                        let distance = delta.dot(tangent) / (scale * 1.25);
+                        let half = ui.input(|i| i.key_down(Key::Space));
+                        let board = self.session.puzzle();
+                        self.preview = None;
+                        self.blocked = None;
+                        if let Some(name) = board.drag_name(axis, hit.point, distance > 0., half) {
+                            match board.plan(&name) {
+                                Ok(path) if path.moving.contains(&hit.part) => {
+                                    let angle = path.angle * f64::from(distance.abs().min(1.));
+                                    self.preview = Some((path, angle));
+                                }
+                                Ok(_) => {}
+                                Err(reason) => self.blocked = Some((name, reason)),
+                            }
+                        }
                     }
                 } else {
                     self.cam.orbit(delta);
@@ -553,14 +578,10 @@ impl Cubex {
         }
         if !ptr.any_down()
             && self.drag.take().is_some()
-            && let Some((mut t, angle)) = self.preview
+            && let Some((path, angle)) = self.preview.take()
         {
-            t.quarters = if angle.abs() > 0.43 {
-                angle.signum() as i8
-            } else {
-                0
-            };
-            self.start_animation(t, angle, now, true);
+            let commit = angle.abs() > 0.43;
+            self.start_animation(path, angle, now, true, commit);
         }
 
         for i in 0..18 {
@@ -571,8 +592,45 @@ impl Cubex {
                 C::from_black_alpha(if self.dark { 10 } else { 3 }),
             ));
         }
-        let parts = self.session.observe();
-        Scene::new(&parts, self.cam, center, scale, self.preview).draw(&p);
+        let selected = self.drag.as_ref().and_then(|d| d.hit).map(|h| h.part);
+        Scene::new(
+            &parts,
+            self.cam,
+            center,
+            unit,
+            self.preview.as_ref(),
+            palette,
+        )
+        .draw(&p, selected);
+        if matches!(self.session.puzzle(), Board::Puppet(_)) {
+            label(
+                &p,
+                pos2(r.center().x, r.bottom() - 16.),
+                Align2::CENTER_BOTTOM,
+                "L D B → r u f     Shift → '     Space → 2",
+                12.,
+                pal.muted,
+            );
+        }
+        if let Some((name, reason)) = &self.blocked {
+            let why = match reason {
+                Block::Contact { .. } => "Collision",
+                Block::Straddles { .. } => "Bandaged",
+                Block::WholePuzzle => "Whole puzzle",
+                Block::FixedLayer { .. } => "Fixed layer",
+                Block::NoStop => "No stop",
+                Block::EmptyLayer => "Empty layer",
+                Block::UnknownTurn => "Unknown move",
+            };
+            label(
+                &p,
+                pos2(r.left() + 24., r.top() + 65.),
+                Align2::LEFT_TOP,
+                format!("{name} · {why}"),
+                13.,
+                pal.accent,
+            );
+        }
 
         let spec = &CUBES[self.cube.min(CUBES.len() - 1)];
         let status = if self.phase == Phase::Scrambling {
@@ -582,8 +640,22 @@ impl Cubex {
         } else {
             "未复原"
         };
-        label(&p, pos2(r.left() + 24., r.top() + 24.), Align2::LEFT_TOP, spec.name, 15., pal.ink);
-        label(&p, pos2(r.left() + 24., r.top() + 45.), Align2::LEFT_TOP, status, 12., pal.muted);
+        label(
+            &p,
+            pos2(r.left() + 24., r.top() + 24.),
+            Align2::LEFT_TOP,
+            spec.name,
+            15.,
+            pal.ink,
+        );
+        label(
+            &p,
+            pos2(r.left() + 24., r.top() + 45.),
+            Align2::LEFT_TOP,
+            status,
+            12.,
+            pal.muted,
+        );
 
         let at = pos2(r.right() - 46., r.top() + 44.);
         for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
@@ -592,7 +664,14 @@ impl Cubex {
                 [at, at + v * 22.],
                 Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),
             );
-            label(&p, at + v * 34., Align2::CENTER_CENTER, name, 11.5, pal.muted);
+            label(
+                &p,
+                at + v * 34.,
+                Align2::CENTER_CENTER,
+                name,
+                11.5,
+                pal.muted,
+            );
         }
     }
 
@@ -1287,7 +1366,7 @@ fn disclosure_header(
     resp.clicked()
 }
 
-fn token_flow(ui: &mut Ui, pal: &Palette, moves: &[Turn], highlight_last: bool) {
+fn token_flow(ui: &mut Ui, pal: &Palette, moves: &[String], highlight_last: bool) {
     if moves.is_empty() {
         ui.add_space(2.);
         ui.label(RichText::new("暂无步骤").size(12.5).color(pal.muted));
@@ -1346,6 +1425,7 @@ impl eframe::App for Cubex {
         if self.page == Page::Simulator
             && !ctx.wants_keyboard_input()
             && self.phase != Phase::Scrambling
+            && self.drag.is_none()
         {
             let mut turns = Vec::new();
             ctx.input(|i| {
@@ -1362,7 +1442,16 @@ impl eframe::App for Cubex {
                 ] {
                     if i.key_pressed(key) && !i.modifiers.command && !i.modifiers.alt {
                         let t = Turn::parse(name).unwrap();
-                        turns.push(if i.modifiers.shift { t.inverse() } else { t });
+                        // On Puppet I the opposite face keys select the wide moves r, u, f.
+                        let wide = matches!(self.session.puzzle(), Board::Puppet(_)) && t.layer < 0;
+                        let t = if i.modifiers.shift ^ wide {
+                            t.inverse()
+                        } else {
+                            t
+                        };
+                        if let Some(name) = self.session.puzzle().key(t, i.key_down(Key::Space)) {
+                            turns.push(name);
+                        }
                     }
                 }
             });

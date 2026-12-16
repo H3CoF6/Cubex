@@ -1,0 +1,158 @@
+use super::*;
+use cubex_core::{
+    Outcome,
+    assembly::{Assembly, LayerTurn, Part},
+    geometry::Solid,
+};
+use glam::{DQuat, DVec3 as V};
+use scene::Scene;
+
+fn play(app: &mut Cubex, name: &str) {
+    app.enqueue_user(name.into());
+    app.tick(0.);
+    app.tick(1.);
+    assert!(app.animation.is_none());
+}
+
+#[test]
+fn puppet_paths_from_same_state() {
+    let mut app = Cubex::default();
+    for name in ["R", "R2", "R'", "R2'"] {
+        app.select_cube(1);
+        play(&mut app, "u");
+        assert!(!app.session.is_solved());
+        let before = app.session.observe();
+        play(&mut app, name);
+        let event = app.session.events().last().unwrap();
+        if name.ends_with('\'') {
+            assert_eq!(event.outcome, Outcome::Blocked);
+            assert!(matches!(app.blocked, Some((_, Block::Contact { .. }))));
+            for (a, b) in before.iter().zip(app.session.observe()) {
+                assert_eq!(a.solid, b.solid);
+            }
+        } else {
+            assert_eq!(event.outcome, Outcome::Applied);
+            play(&mut app, &format!("{name}'"));
+        }
+        play(&mut app, "u'");
+        assert!(app.session.is_solved());
+    }
+}
+
+#[test]
+fn wall_drag_and_keyboard_round_trip() {
+    let mut app = Cubex::default();
+    app.select_cube(2);
+    let cam = Camera::default();
+    let origin = egui::pos2(240., 240.);
+    let parts = app.session.observe();
+    let scene = Scene::new(&parts, cam, origin, 300., None, &scene::PALETTE);
+    let hit = scene
+        .pick(origin + cam.vector(V::new(-0.41, 0.24, 0.5)) * 300.)
+        .unwrap();
+    let (axis, dir) = hit.drag(cam, cam.vector(V::Y) * 50.);
+    let name = app
+        .session
+        .puzzle()
+        .drag_name(axis, hit.point, dir.dot(cam.vector(V::Y)) > 0., false)
+        .unwrap();
+    assert_eq!(name, "A0L0");
+    let path = app.session.puzzle().plan(&name).unwrap();
+    assert!(path.moving.contains(&hit.part));
+    play(&mut app, &name);
+    assert!(!app.session.is_solved());
+    let back = app
+        .session
+        .puzzle()
+        .key(Turn::parse("L").unwrap(), false)
+        .unwrap();
+    assert_eq!(back, "A0L0'");
+    play(&mut app, &back);
+    assert!(app.session.is_solved());
+}
+
+#[test]
+fn scramble_and_switch() {
+    fastrand::seed(42);
+    let mut app = Cubex::default();
+    for i in 0..3 {
+        app.select_cube(i);
+        app.scramble();
+        for n in 0..=20 {
+            app.tick(n as f64);
+        }
+        assert_eq!(app.scramble_moves.len(), 20);
+        assert!(app.phase == Phase::Playing);
+        assert!(!app.session.is_solved());
+        for name in app.scramble_moves.clone().iter().rev() {
+            let inverse = name
+                .strip_suffix('\'')
+                .map(String::from)
+                .unwrap_or_else(|| format!("{name}'"));
+            play(&mut app, &inverse);
+        }
+        assert!(app.session.is_solved());
+        app.scramble();
+        app.tick(0.);
+        app.solve_reset();
+        assert!(app.animation.is_none() && app.queue.is_empty() && app.session.is_solved());
+    }
+}
+
+#[test]
+fn compound_part_picks_and_rotates_about_offset_pivot() {
+    fn cell(x: f64, y: f64) -> Solid {
+        let mut s = Solid::cube(0.4);
+        for f in &mut s.0 {
+            for p in &mut f.vertices {
+                *p += V::new(x, y, 0.);
+            }
+        }
+        s
+    }
+    let part = |cells: Vec<Solid>| Part {
+        logical: cells.clone(),
+        collision: cells.clone(),
+        surface: cells,
+    };
+    let a = Assembly::new(
+        vec![
+            part(vec![cell(1., 1.), cell(2., 1.)]),
+            part(vec![cell(-2., -2.)]),
+        ],
+        [(
+            "T".into(),
+            LayerTurn {
+                axis: V::Z,
+                pivot: V::X,
+                min: -1.,
+                max: 1.,
+                angle: std::f64::consts::FRAC_PI_2,
+            },
+        )]
+        .into(),
+    )
+    .unwrap();
+    let board = Board::Puppet(a);
+    let path = board.plan("T").unwrap();
+    let angle = path.angle;
+    let cam = Camera {
+        q: DQuat::IDENTITY,
+        zoom: 1.,
+    };
+    let scene = Scene::new(
+        &board.observe(),
+        cam,
+        Pos2::ZERO,
+        60.,
+        Some(&(path, angle)),
+        &scene::PALETTE,
+    );
+    let after = board.attempt(&"T".to_string()).unwrap().observe();
+    for (sub, s) in after.iter().take(2).enumerate() {
+        let hit = scene
+            .pick(Pos2::ZERO + cam.vector(s.solid.center()) * 60.)
+            .unwrap();
+        assert_eq!((hit.part, hit.sub), (0, sub));
+    }
+}

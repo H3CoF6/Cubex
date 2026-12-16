@@ -231,6 +231,20 @@ impl Assembly {
         Ok(self.plan(name)?.moving)
     }
 
+    /// Host-side identities remain stable across poses, even for compound parts.
+    pub fn surfaces(&self) -> impl Iterator<Item = (usize, usize, Solid)> + '_ {
+        self.parts
+            .iter()
+            .zip(&self.poses)
+            .enumerate()
+            .flat_map(|(part, (p, pose))| {
+                p.surface
+                    .iter()
+                    .enumerate()
+                    .map(move |(sub, s)| (part, sub, pose.transform(s)))
+            })
+    }
+
     pub fn plan(&self, name: &str) -> Result<TurnPlan, Block> {
         let plan = match &self.rules {
             Some(rules) => self.select(rules, name)?,
@@ -324,11 +338,7 @@ impl Puzzle for Assembly {
     type Action = String;
     type Observation = Vec<Solid>;
     fn observe(&self) -> Vec<Solid> {
-        self.parts
-            .iter()
-            .zip(&self.poses)
-            .flat_map(|(p, pose)| p.surface.iter().map(|s| pose.transform(s)))
-            .collect()
+        self.surfaces().map(|(_, _, solid)| solid).collect()
     }
     fn is_solved(&self) -> bool {
         self.check_goal()

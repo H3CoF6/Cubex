@@ -1,6 +1,6 @@
 //! Orthographic projection shared by the live wgpu canvas, picking and PNGs.
-use cubex_core::{cube::Turn, geometry::Solid};
-use eframe::egui::{Color32 as Color, Painter, Pos2, Shape, Stroke, Vec2, pos2, vec2};
+use crate::board::{Path, Surface};
+use eframe::egui::{Color32 as Color, Painter, Pos2, Shape, Stroke, Vec2, vec2};
 use glam::{DQuat, DVec3 as V};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
@@ -39,11 +39,13 @@ impl Camera {
 
 #[derive(Clone, Copy)]
 pub struct Hit {
+    pub part: usize,
+    pub sub: usize,
     pub normal: V,
-    pub center: V,
+    pub point: V,
 }
 impl Hit {
-    pub fn drag(self, cam: Camera, delta: Vec2) -> (Turn, Vec2) {
+    pub fn drag(self, cam: Camera, delta: Vec2) -> (usize, Vec2) {
         // A tangent to the touched face determines the axis and direction.
         let (axis, v) = V::AXES
             .into_iter()
@@ -52,15 +54,68 @@ impl Hit {
             .map(|(i, a)| (i, cam.vector(a.cross(self.normal)).normalized()))
             .max_by(|(_, a), (_, b)| a.dot(delta).abs().total_cmp(&b.dot(delta).abs()))
             .unwrap();
-        (
-            Turn {
-                axis,
-                layer: self.center[axis].round() as i8,
-                quarters: 1,
-            },
-            v,
-        )
+        (axis, v)
     }
+}
+
+struct Projected {
+    vertices: Vec<V>,
+    screen: Vec<Pos2>,
+    bounds: eframe::egui::Rect,
+    normal: V,
+    hit: Hit,
+    sticker: Option<usize>,
+}
+
+impl Projected {
+    // Separating axes for convex projections. Shared edges do not occlude.
+    fn outside(&self, other: &Self) -> bool {
+        self.screen
+            .iter()
+            .zip(self.screen.iter().cycle().skip(1))
+            .any(|(&a, &b)| {
+                let d = b - a;
+                other
+                    .screen
+                    .iter()
+                    .all(|&p| d.x * (p.y - a.y) - d.y * (p.x - a.x) >= -0.01)
+            })
+    }
+    fn behind(&self, other: &Self) -> bool {
+        self.vertices
+            .iter()
+            .all(|v| other.normal.dot(*v - other.vertices[0]) <= 1e-8)
+    }
+}
+
+fn draw_order(faces: &[Projected]) -> Vec<usize> {
+    let mut pending = vec![0usize; faces.len()];
+    let mut above = vec![vec![]; faces.len()];
+    for (i, a) in faces.iter().enumerate() {
+        for (j, b) in faces[..i].iter().enumerate() {
+            if !a.bounds.intersects(b.bounds) || a.outside(b) || b.outside(a) {
+                continue;
+            }
+            let (back, front) = if a.behind(b) { (i, j) } else { (j, i) };
+            above[back].push(front);
+            pending[front] += 1;
+        }
+    }
+    let mut done = vec![false; faces.len()];
+    let mut order = vec![];
+    while order.len() < faces.len() {
+        // Break any cyclic overlap deterministically.
+        let i = (0..faces.len())
+            .filter(|&i| !done[i])
+            .min_by_key(|&i| pending[i])
+            .unwrap();
+        done[i] = true;
+        order.push(i);
+        for &j in &above[i] {
+            pending[j] -= 1;
+        }
+    }
+    order
 }
 
 struct Polygon {
@@ -68,7 +123,7 @@ struct Polygon {
     color: Color,
     hit: Option<Hit>,
 }
-pub struct Scene(Vec<Polygon>);
+pub struct Scene(Vec<Polygon>, Camera, Pos2, f32);
 
 fn rounded(points: &[Pos2], scale: f32, r: f32) -> Vec<Pos2> {
     let center = (points
@@ -96,61 +151,70 @@ fn tint(color: Color, light: f64) -> Color {
 
 impl Scene {
     pub fn new(
-        parts: &[Solid],
+        parts: &[Surface],
         cam: Camera,
         origin: Pos2,
         scale: f32,
-        preview: Option<(Turn, f64)>,
+        preview: Option<&(Path, f64)>,
+        palette: &[Color],
     ) -> Self {
-        let view = cam.q.inverse() * V::Z;
-        let mut ordered = Vec::new();
-        for part in parts {
-            let center = part.center();
-            let mut rot = DQuat::IDENTITY;
-            let mut slab = 0.;
-            // A rotating layer stays inside its slab. Draw entire far slabs first,
-            // then order the axis-aligned cubies in each slab by camera depth.
-            if let Some((turn, angle)) = preview {
-                slab = center[turn.axis].round() * view[turn.axis].signum();
-                if turn.includes(center) {
-                    rot = turn.rotation(angle);
+        let mut projected = vec![];
+        for surface in parts {
+            let (rot, pivot) = match preview {
+                Some((path, angle)) if path.moving.contains(&surface.part) => {
+                    (DQuat::from_axis_angle(path.axis, *angle), path.pivot)
                 }
-            }
-            ordered.push((slab, (rot * center).dot(view), part, rot, center));
-        }
-        ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut faces = vec![];
-        for (_, _, part, rot, center) in ordered {
-            for f in &part.0 {
-                let n = cam.q * (rot * f.normal);
-                if n.z < 0.001 {
+                _ => (DQuat::IDENTITY, V::ZERO),
+            };
+            for f in &surface.solid.0 {
+                let normal = rot * f.normal;
+                if (cam.q * normal).z < 0.001 {
                     continue;
                 }
-                let points: Vec<_> = f
+                let vertices: Vec<_> = f
                     .vertices
                     .iter()
-                    .map(|&p| origin + cam.vector(rot * p) * scale)
+                    .map(|&v| pivot + rot * (v - pivot))
                     .collect();
-                let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
-                let hit = Some(Hit {
-                    normal: f.normal,
-                    center,
+                let center = vertices.iter().sum::<V>() / vertices.len() as f64;
+                let screen: Vec<_> = vertices
+                    .iter()
+                    .map(|&v| origin + cam.vector(v) * scale)
+                    .collect();
+                projected.push(Projected {
+                    bounds: eframe::egui::Rect::from_points(&screen),
+                    screen,
+                    vertices,
+                    normal,
+                    hit: Hit {
+                        part: surface.part,
+                        sub: surface.sub,
+                        normal,
+                        point: center,
+                    },
+                    sticker: f.sticker,
                 });
-                faces.push(Polygon {
-                    points: rounded(&points, 1.005, 0.045),
-                    color: tint(Color::from_rgb(29, 35, 51), brightness),
-                    hit,
-                });
-                if let Some(i) = f.sticker {
-                    faces.push(Polygon {
-                        points: rounded(&points, 0.921, 0.129),
-                        color: tint(PALETTE[i], brightness),
-                        hit: None,
-                    });
-                }
             }
         }
-        Self(faces)
+        let mut faces = vec![];
+        for i in draw_order(&projected) {
+            let face = &projected[i];
+            let n = cam.q * face.normal;
+            let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
+            faces.push(Polygon {
+                points: rounded(&face.screen, 1.005, 0.045),
+                color: tint(Color::from_rgb(29, 35, 51), brightness),
+                hit: Some(face.hit),
+            });
+            if let Some(&color) = face.sticker.and_then(|id| palette.get(id)) {
+                faces.push(Polygon {
+                    points: rounded(&face.screen, 0.921, 0.129),
+                    color: tint(color, brightness),
+                    hit: None,
+                });
+            }
+        }
+        Self(faces, cam, origin, scale)
     }
     pub fn pick(&self, p: Pos2) -> Option<Hit> {
         self.0.iter().rev().find_map(|poly| {
@@ -160,12 +224,28 @@ impl Scene {
                 let v = b - a;
                 v.x * (p.y - a.y) - v.y * (p.x - a.x) <= 0.01
             });
-            inside.then_some(hit)
+            inside.then(|| {
+                // Intersect the orthographic picking ray with the actual face plane.
+                let delta = (p - self.2) / self.3;
+                let camera = self.1.q.inverse();
+                let start = camera * V::new(delta.x as f64, -delta.y as f64, 0.);
+                let ray = camera * V::Z;
+                let depth = (hit.point - start).dot(hit.normal) / ray.dot(hit.normal);
+                Hit {
+                    point: start + depth * ray,
+                    ..hit
+                }
+            })
         })
     }
-    pub fn draw(self, p: &Painter) {
+    pub fn draw(self, p: &Painter, selected: Option<usize>) {
         for poly in self.0 {
-            p.add(Shape::convex_polygon(poly.points, poly.color, Stroke::NONE));
+            let color = if poly.hit.is_some_and(|h| Some(h.part) == selected) {
+                Color::from_rgb(105, 180, 255)
+            } else {
+                poly.color
+            };
+            p.add(Shape::convex_polygon(poly.points, color, Stroke::NONE));
         }
     }
     pub fn png(&self, size: u32) -> Result<Vec<u8>, String> {
@@ -193,26 +273,21 @@ impl Scene {
         image.encode_png().map_err(|e| e.to_string())
     }
 }
-pub fn snapshot(parts: &[Solid], cam: Camera) -> Result<Vec<u8>, String> {
-    const SIZE: u32 = 1600;
-    let mid = SIZE as f32 / 2.;
-    Scene::new(parts, cam, pos2(mid, mid), mid / 2.95, None).png(SIZE)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cubex_core::{Puzzle, cube::Cube};
+    use cubex_core::Puzzle;
+    use eframe::egui::pos2;
     #[test]
     fn pick_projected_centers_and_export() {
-        let cube = Cube::default().observe();
+        let cube = crate::Board::load(0).observe();
         let cam = Camera::default();
-        let scene = Scene::new(&cube, cam, pos2(200., 200.), 70., None);
+        let scene = Scene::new(&cube, cam, pos2(200., 200.), 70., None, &PALETTE);
         for n in V::AXES {
             let p = pos2(200., 200.) + cam.vector(n * 1.5) * 70.;
             let hit = scene.pick(p).unwrap();
             assert_eq!(hit.normal, n);
-            assert_eq!(hit.center, n);
+            assert!(hit.point.distance(n * 1.5) < 1e-5);
         }
         assert!(scene.pick(pos2(0., 0.)).is_none());
         let image = Pixmap::decode_png(&scene.png(400).unwrap()).unwrap();

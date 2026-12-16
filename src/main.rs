@@ -1,20 +1,15 @@
+mod board;
+use board::{Board, Path};
 mod icons;
 #[allow(dead_code)]
 mod scene;
 mod ui;
 
-use cubex_core::{
-    Session,
-    cube::{Cube, Turn},
-};
+use cubex_core::{Puzzle, Session, assembly::Block, cube::Turn};
 use eframe::egui::{self, Pos2, Vec2};
 use scene::{Camera, Hit};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::VecDeque,
-    fs,
-    path::PathBuf,
-};
+use std::{collections::VecDeque, fs, path::PathBuf};
 
 pub struct CubeSpec {
     pub id: &'static str,
@@ -23,12 +18,26 @@ pub struct CubeSpec {
     pub keywords: &'static str,
 }
 
-pub const CUBES: &[CubeSpec] = &[CubeSpec {
-    id: "3x3",
-    name: "经典三阶",
-    size: "3 × 3 × 3",
-    keywords: "3x3 三阶 classic cube",
-}];
+pub const CUBES: &[CubeSpec] = &[
+    CubeSpec {
+        id: "3x3",
+        name: "经典三阶",
+        size: "3 × 3 × 3",
+        keywords: "3x3 三阶 classic cube",
+    },
+    CubeSpec {
+        id: "puppet",
+        name: "Puppet I",
+        size: "4 × 4 × 4",
+        keywords: "puppet 1 傀儡一号 傀儡 1 号 傀儡1号",
+    },
+    CubeSpec {
+        id: "wallcube",
+        name: "Wallcube",
+        size: "3 × 3 × 4",
+        keywords: "3x3x4 pcubes",
+    },
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -49,16 +58,16 @@ pub enum Phase {
 pub struct Drag {
     pub start: Pos2,
     pub hit: Option<Hit>,
-    pub locked: Option<(Turn, Vec2)>,
+    pub locked: Option<(usize, Vec2)>,
 }
 
 pub struct Queued {
-    pub turn: Turn,
+    pub turn: String,
     pub user: bool,
 }
 
 pub struct Animation {
-    pub turn: Turn,
+    pub turn: Path,
     pub from: f64,
     pub target: f64,
     pub started: f64,
@@ -108,7 +117,10 @@ fn config_path() -> PathBuf {
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        return PathBuf::from(home).join(".config").join("cubex").join("ai.json");
+        return PathBuf::from(home)
+            .join(".config")
+            .join("cubex")
+            .join("ai.json");
     }
     if let Ok(app) = std::env::var("APPDATA")
         && !app.is_empty()
@@ -158,14 +170,15 @@ pub struct Cubex {
     pub sidebar_open: bool,
     pub sidebar_t: f32,
     pub cube: usize,
-    pub session: Session<Cube>,
+    pub session: Session<Board>,
     pub cam: Camera,
     pub drag: Option<Drag>,
-    pub preview: Option<(Turn, f64)>,
+    pub preview: Option<(Path, f64)>,
+    pub blocked: Option<(String, Block)>,
     pub animation: Option<Animation>,
     pub queue: VecDeque<Queued>,
-    pub scramble_moves: Vec<Turn>,
-    pub user_moves: Vec<Turn>,
+    pub scramble_moves: Vec<String>,
+    pub user_moves: Vec<String>,
     pub phase: Phase,
     pub started_at: Option<f64>,
     pub elapsed: f64,
@@ -183,7 +196,8 @@ impl Default for Cubex {
             sidebar_open: true,
             sidebar_t: 1.,
             cube: 0,
-            session: Session::new(Cube::default()),
+            session: Session::new(Board::load(0)),
+            blocked: None,
             cam: Camera::default(),
             drag: None,
             preview: None,
@@ -204,7 +218,8 @@ impl Default for Cubex {
 
 impl Cubex {
     fn reset_cube(&mut self) {
-        self.session = Session::new(Cube::default());
+        self.session = Session::new(Board::load(self.cube));
+        self.blocked = None;
         self.drag = None;
         self.preview = None;
         self.animation = None;
@@ -218,21 +233,32 @@ impl Cubex {
 
     fn scramble(&mut self) {
         self.reset_cube();
-        let mut previous = 3;
-        for _ in 0..20 {
-            let axis = if previous == 3 {
-                fastrand::usize(0..3)
+        let mut state = self.session.puzzle().clone();
+        let mut options = state.scramble_options();
+        let axis_of = |name: &String| {
+            if name.starts_with('A') {
+                name.as_bytes()[1]
             } else {
-                (previous + fastrand::usize(1..3)) % 3
+                Turn::parse(&name.to_uppercase()).unwrap().axis as u8
+            }
+        };
+        let mut previous = None;
+        for _ in 0..20 {
+            fastrand::shuffle(&mut options);
+            // Prefer a new axis, but allow constrained puzzles to stay on one.
+            options.sort_by_key(|name| Some(axis_of(name)) == previous);
+            let Some((name, next)) = options.iter().find_map(|name| {
+                let next = state.attempt(name)?;
+                (!next.is_solved()).then_some((name, next))
+            }) else {
+                break;
             };
-            let t = Turn {
-                axis,
-                layer: if fastrand::bool() { 1 } else { -1 },
-                quarters: if fastrand::bool() { 1 } else { -1 },
-            };
-            self.scramble_moves.push(t);
-            self.queue.push_back(Queued { turn: t, user: false });
-            previous = axis;
+            previous = Some(axis_of(name));
+            state = next;
+            self.queue.push_back(Queued {
+                turn: name.clone(),
+                user: false,
+            });
         }
         self.phase = Phase::Scrambling;
     }
@@ -247,37 +273,40 @@ impl Cubex {
         self.cube_query.clear();
     }
 
-    fn start_animation(&mut self, turn: Turn, from: f64, now: f64, user: bool) {
+    fn start_animation(&mut self, turn: Path, from: f64, now: f64, user: bool, commit: bool) {
+        self.preview = Some((turn.clone(), from));
         self.animation = Some(Animation {
+            target: if commit { turn.angle } else { 0. },
             turn,
             from,
-            target: turn.angle(),
             started: now,
             duration: if self.queue.is_empty() { 0.15 } else { 0.075 },
             user,
         });
     }
 
-    fn enqueue_user(&mut self, turn: Turn) {
-        if turn.quarters != 0 {
-            self.queue.push_back(Queued { turn, user: true });
-        }
+    fn enqueue_user(&mut self, turn: String) {
+        self.queue.push_back(Queued { turn, user: true });
     }
 
     fn tick(&mut self, now: f64) {
         if let Some(anim) = &self.animation {
             let u = ((now - anim.started) / anim.duration).clamp(0., 1.);
             self.preview = Some((
-                anim.turn,
+                anim.turn.clone(),
                 anim.from + (anim.target - anim.from) * (1. - (1. - u).powi(3)),
             ));
             if u >= 1. {
                 let anim = self.animation.take().unwrap();
                 self.preview = None;
-                if anim.turn.quarters != 0 {
-                    self.session.play(anim.turn);
+                if anim.target != 0. {
+                    let name = anim.turn.name;
+                    self.session.play(name.clone());
+                    if !anim.user {
+                        self.scramble_moves.push(name.clone());
+                    }
                     if anim.user && self.phase == Phase::Playing {
-                        self.user_moves.push(anim.turn);
+                        self.user_moves.push(name);
                         if self.session.is_solved() {
                             let started = self.started_at.unwrap_or(now);
                             self.elapsed = (now - started).max(0.);
@@ -289,7 +318,16 @@ impl Cubex {
         }
         if self.drag.is_none() && self.animation.is_none() {
             while let Some(queued) = self.queue.pop_front() {
-                self.start_animation(queued.turn, 0., now, queued.user);
+                match self.session.puzzle().plan(&queued.turn) {
+                    Ok(path) => {
+                        self.blocked = None;
+                        self.start_animation(path, 0., now, queued.user, true);
+                    }
+                    Err(reason) => {
+                        self.session.play(queued.turn.clone());
+                        self.blocked = Some((queued.turn, reason));
+                    }
+                }
                 if self.animation.is_some() {
                     break;
                 }
@@ -314,6 +352,9 @@ impl Cubex {
         self.settings.notice = save_ai_configs(&self.settings.ai_configs).err();
     }
 }
+
+#[cfg(test)]
+mod desktop_tests;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

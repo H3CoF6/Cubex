@@ -52,6 +52,10 @@ impl<P: Puzzle> Session<P> {
         self.puzzle.is_solved()
     }
 
+    pub fn puzzle(&self) -> &P {
+        &self.puzzle
+    }
+
     pub fn events(&self) -> &[Event<P::Action>] {
         &self.events
     }

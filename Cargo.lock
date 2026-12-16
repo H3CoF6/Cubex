@@ -391,6 +391,8 @@ name = "cubex"
 version = "0.1.0"
 dependencies = [
  "cubex-core",
+ "cubex-format",
+ "cubex-twistylab",
  "eframe",
  "fastrand",
  "glam",
