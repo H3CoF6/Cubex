@@ -6,7 +6,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
-def catalog(directory):
+def catalog(directory, geometry=False):
+    if geometry:
+        from pcubes_geometry import bandaged, Unsupported
     puzzles = []
     skipped = []
     errors = []
@@ -37,22 +39,33 @@ def catalog(directory):
         if not fields.get("menu"):
             skipped.append({"source": source, "reason": "missing Menu", "fields": fields})
             continue
-        puzzles.append({"source": source, "version": root.get("Data_Version"), "fields": fields})
+        record = {"source": source, "version": root.get("Data_Version"), "fields": fields}
+        if geometry:
+            try:
+                definition = bandaged(root)
+                if definition:
+                    record["definition"] = definition
+            except Unsupported as error:
+                record["geometry_skip"] = str(error)
+        puzzles.append(record)
     return {"schema": 1, "puzzles": puzzles, "skipped": skipped, "errors": errors}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="pCubes Puzzles directory")
+    parser.add_argument("--geometry", action="store_true", help="include supported bandaged cube models")
     args = parser.parse_args()
     try:
-        result = catalog(args.directory)
+        result = catalog(args.directory, args.geometry)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.geometry else 2))
     print(", ".join(f"{len(result[key])} {key}" for key in ("puzzles", "skipped", "errors")),
           file=sys.stderr)
+    if args.geometry:
+        print(sum("definition" in p for p in result["puzzles"]), "models", file=sys.stderr)
     return int(bool(result["errors"]))
 
 

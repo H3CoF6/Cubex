@@ -405,6 +405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubex-format"
+version = "0.1.0"
+dependencies = [
+ "cubex-core",
+ "glam",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cubex-twistylab"
 version = "0.1.0"
 dependencies = [

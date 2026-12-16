@@ -19,7 +19,7 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 python3 tools/import_pcubes.py ../pCubes/Puzzles > catalog.json
 ```
 
-每条记录的 `source` 是相对于输入目录的路径。原始文件版本保存在 `version`，`fields` 下各字段均为字符串数组，保留多条菜单和链接。缺少 Interface 或菜单的文件列在 `skipped`，解析失败的文件列在 `errors` 且命令返回非零状态。工具只读取 XML 元数据，不执行魔方脚本。
+每条记录的 `source` 是相对于输入目录的路径。原始文件版本保存在 `version`，`fields` 下各字段均为字符串数组，保留多条菜单和链接。缺少 Interface 或菜单的文件列在 `skipped`，解析失败的文件列在 `errors` 且命令返回非零状态。默认只读取 XML 元数据，导入过程不会执行魔方脚本。
 
 ## 无界面试转
 
@@ -42,3 +42,19 @@ cargo run -q -p cubex-twistylab --example play -- --geometry --solved R u "R'" "
 ```
 
 第一步 `R` 会跨过连体块。完成 `u` 后，`R'` 和 `R2'` 起转就会碰到另一块，`R2` 能转过去。输出的接触角使用度数。模型保留外层方格的完整尺寸，收窄了内层碰撞体以预留转动空间。分享码没有实物倒角和装配间隙，接触角只适用于这个模型。
+
+## pCubes 连体魔方
+
+使用 `--geometry` 把支持的 `Cubic_Bandaged` 模型写入目录条目的 `definition` 字段。下列命令依次生成目录、批量检查试转和逆转、在 B1 上试转。
+
+```sh
+python3 -B tools/import_pcubes.py ../pCubes/Puzzles --geometry > catalog.json
+cargo run -q -p cubex-format --example catalog -- catalog.json
+cargo run -q -p cubex-format --example catalog -- catalog.json Cubic/Bandaged/Bandaged-2/B1.xml R U "U'"
+```
+
+B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模型可用 `2R` 选右起第二层，`Rw` 选右侧两层，`3Rw` 选右侧三层，`2-3R` 同时选右起第二、三层。选层跨过连体块时需要显式选择更宽的范围。
+
+导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。
+
+独立的 `definition` JSON 也可以交给 `cubex_format::load`。版本 1 的 `parts` 为刚体列表，每个刚体用 `surface` 指定一组长方体，可分别提供 `logical` 和 `collision` 覆盖默认选层体积和碰撞体。每个长方体用 `min`、`max` 表示两个对角，`stickers` 按 +X、−X、+Y、−Y、+Z、−Z 排列，裸面填 null。`turns` 中每项指定轴 `axis`、轴上一点 `pivot`（默认原点）、沿单位轴的选层区间 `min` 到 `max` 和记号到右手有向角度的映射 `degrees`。

@@ -11,7 +11,7 @@ fastrand = "2"
 cubex-core = { path = "crates/cubex-core" }
 
 [workspace]
-members = ["crates/cubex-core", "crates/cubex-twistylab"]
+members = ["crates/cubex-core", "crates/cubex-twistylab", "crates/cubex-format"]
 resolver = "3"
 
 [profile.dev]
