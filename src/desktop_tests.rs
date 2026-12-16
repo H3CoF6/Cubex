@@ -156,3 +156,50 @@ fn compound_part_picks_and_rotates_about_offset_pivot() {
         assert_eq!((hit.part, hit.sub), (0, sub));
     }
 }
+
+#[test]
+fn wallcube_exterior_stays_in_front() {
+    let parts = Board::load(2).observe();
+    let origin = egui::pos2(1248.4, 712.3);
+    for i in 0..32 {
+        let q = DQuat::from_rotation_z(0.22)
+            * DQuat::from_rotation_x(if i % 2 == 0 { -0.55 } else { 0.55 })
+            * DQuat::from_rotation_y(2.5 + i as f64 * 0.21);
+        let cam = Camera { q, zoom: 1. };
+        let scene = Scene::new(&parts, cam, origin, 510., None, &scene::PALETTE);
+        for part in &parts {
+            for f in &part.solid.0 {
+                if f.sticker.is_none() || (q * f.normal).z < 0.1 {
+                    continue;
+                }
+                let center = f.vertices.iter().sum::<V>() / f.vertices.len() as f64;
+                let hit = scene.pick(origin + cam.vector(center) * 510.).unwrap();
+                assert_eq!(hit.part, part.part);
+                assert!(hit.point.distance(center) < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn puppet_front_seams_follow_rigid_pieces() {
+    let parts = Board::load(1).observe();
+    let cam = Camera {
+        q: DQuat::IDENTITY,
+        zoom: 1.,
+    };
+    let scene = Scene::new(
+        &parts,
+        cam,
+        egui::pos2(200., 200.),
+        80.,
+        None,
+        &scene::PALETTE,
+    );
+    let image = tiny_skia::Pixmap::decode_png(&scene.png(480).unwrap()).unwrap();
+    // The upper right 2x2 patch is one piece. The tile to its left is separate.
+    let blue = image.pixel(200, 120).unwrap();
+    assert!(blue.blue() > 150);
+    assert_eq!(image.pixel(240, 120).unwrap(), blue);
+    assert_ne!(image.pixel(160, 120).unwrap(), blue);
+}

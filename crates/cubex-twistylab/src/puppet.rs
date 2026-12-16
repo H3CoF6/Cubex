@@ -67,6 +67,21 @@ fn part(logical: Vec<Solid>, cells: &[[i32; 3]], palette: &BTreeMap<[i32; 3], us
                 .iter()
                 .any(|v| !(-2..=1).contains(v))
                 .then(|| palette[&f.normal.as_ivec3().to_array()]);
+            // Adjacent exterior tiles of one rigid piece form one sticker,
+            // including the L-shaped patches around the small edge pieces.
+            if face.sticker.is_some() {
+                for (i, (&a, &b)) in f
+                    .vertices
+                    .iter()
+                    .zip(f.vertices.iter().cycle().skip(1))
+                    .enumerate()
+                {
+                    let neighbor = center + (b - a).cross(f.normal);
+                    if cells.contains(&neighbor.as_ivec3().to_array()) {
+                        face.hidden_edges.push(i);
+                    }
+                }
+            }
             faces.push(face);
         }
         // Inner pieces need clearance under the outer shell. Bound their

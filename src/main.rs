@@ -27,9 +27,9 @@ pub const CUBES: &[CubeSpec] = &[
     },
     CubeSpec {
         id: "puppet",
-        name: "Puppet I",
-        size: "4 × 4 × 4",
-        keywords: "puppet 1 傀儡一号 傀儡 1 号 傀儡1号",
+        name: "傀儡 1 号",
+        size: "Puppet I · 异形三阶",
+        keywords: "puppet i puppet 1 异形三阶 傀儡一号 傀儡 1 号 傀儡1号",
     },
     CubeSpec {
         id: "wallcube",

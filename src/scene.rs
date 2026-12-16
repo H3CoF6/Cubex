@@ -69,35 +69,58 @@ struct Projected {
 }
 
 impl Projected {
-    // Separating axes for convex projections. Shared edges do not occlude.
-    fn outside(&self, other: &Self) -> bool {
-        self.screen
+    // Clip this face to the viewing prism of the other. Only the depth
+    // inside their common projection can determine which face is nearer.
+    fn behind(&self, other: &Self, view: V) -> Option<bool> {
+        let mut overlap = self.vertices.clone();
+        let mut output = Vec::new();
+        for (&a, &b) in other
+            .vertices
             .iter()
-            .zip(self.screen.iter().cycle().skip(1))
-            .any(|(&a, &b)| {
-                let d = b - a;
-                other
-                    .screen
-                    .iter()
-                    .all(|&p| d.x * (p.y - a.y) - d.y * (p.x - a.x) >= -0.01)
-            })
-    }
-    fn behind(&self, other: &Self) -> bool {
-        self.vertices
-            .iter()
-            .all(|v| other.normal.dot(*v - other.vertices[0]) <= 1e-8)
+            .zip(other.vertices.iter().cycle().skip(1))
+        {
+            let inward = view.cross(b - a);
+            let mut prev = *overlap.last()?;
+            let mut d = inward.dot(prev - a);
+            output.clear();
+            for &p in &overlap {
+                let next = inward.dot(p - a);
+                if (d > 0.) != (next > 0.) {
+                    output.push(prev.lerp(p, d / (d - next)));
+                }
+                if next > 0. {
+                    output.push(p);
+                }
+                prev = p;
+                d = next;
+            }
+            std::mem::swap(&mut output, &mut overlap);
+        }
+        let first = *overlap.first()?;
+        let area = overlap[1..]
+            .windows(2)
+            .map(|w| view.dot((w[0] - first).cross(w[1] - first)))
+            .sum::<f64>();
+        if area <= 1e-10 {
+            return None;
+        }
+        let center = overlap.iter().sum::<V>() / overlap.len() as f64;
+        Some(other.normal.dot(center - other.vertices[0]) <= 1e-8)
     }
 }
 
-fn draw_order(faces: &[Projected]) -> Vec<usize> {
+fn draw_order(faces: &[Projected], view: V) -> Vec<usize> {
     let mut pending = vec![0usize; faces.len()];
     let mut above = vec![vec![]; faces.len()];
     for (i, a) in faces.iter().enumerate() {
         for (j, b) in faces[..i].iter().enumerate() {
-            if !a.bounds.intersects(b.bounds) || a.outside(b) || b.outside(a) {
+            if !a.bounds.intersects(b.bounds) {
                 continue;
             }
-            let (back, front) = if a.behind(b) { (i, j) } else { (j, i) };
+            let Some(behind) = a.behind(b, view) else {
+                continue;
+            };
+            let (back, front) = if behind { (i, j) } else { (j, i) };
             above[back].push(front);
             pending[front] += 1;
         }
@@ -145,6 +168,35 @@ fn rounded(points: &[Pos2], scale: f32, r: f32) -> Vec<Pos2> {
     }
     path
 }
+// On a parallelogram, inset only the outlined sides. Let adjacent
+// tiles overlap slightly across hidden edges to cover antialiasing.
+fn joined_tile(points: &[Pos2], hidden: &[usize]) -> Vec<Pos2> {
+    let mut path = Vec::new();
+    for (i, &corner) in points.iter().enumerate() {
+        let prev = (i + 3) % 4;
+        let u = points[(i + 1) % 4] - corner;
+        let v = points[prev] - corner;
+        let area = (u.x * v.y - u.y * v.x).abs();
+        let inset = |edge, length: f32| {
+            if hidden.contains(&edge) {
+                -(length / area).min(0.08)
+            } else {
+                0.0395
+            }
+        };
+        let p = corner + u * inset(prev, v.length()) + v * inset(i, u.length());
+        if hidden.contains(&prev) || hidden.contains(&i) {
+            path.push(p);
+        } else {
+            for j in 0..=5 {
+                let t = j as f32 / 5.;
+                path.push(p + (v * (1. - t).powi(2) + u * t.powi(2)) * 0.119);
+            }
+        }
+    }
+    path
+}
+
 fn tint(color: Color, light: f64) -> Color {
     let [r, g, b, _] = color.to_array().map(|v| (v as f64 * light) as u8);
     Color::from_rgb(r, g, b)
@@ -199,7 +251,7 @@ impl Scene {
             }
         }
         let mut faces = vec![];
-        for i in draw_order(&projected) {
+        for i in draw_order(&projected, cam.q.inverse() * V::Z) {
             let face = &projected[i];
             let n = cam.q * face.normal;
             let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
@@ -209,6 +261,23 @@ impl Scene {
                 // Fill up to the shared seams. Draw only the visible strips
                 // so adjacent cylinder facets don't acquire vertical borders.
                 let pts = &face.screen;
+                let v = &face.vertices;
+                if let Some(&color) = sticker
+                    && v.len() == 4
+                    && (v[0] + v[2]).distance(v[1] + v[3]) < 1e-9
+                {
+                    faces.push(Polygon {
+                        points: pts.clone(),
+                        color: plastic,
+                        hit: Some(face.hit),
+                    });
+                    faces.push(Polygon {
+                        points: joined_tile(pts, &face.hidden_edges),
+                        color: tint(color, brightness),
+                        hit: None,
+                    });
+                    continue;
+                }
                 faces.push(Polygon {
                     points: pts.clone(),
                     color: sticker.map_or(plastic, |&color| tint(color, brightness)),
@@ -320,7 +389,7 @@ mod tests {
             zoom: 1.,
         };
         let scene = Scene::new(&parts, cam, pos2(100., 100.), 80., None, &PALETTE);
-        assert_eq!(scene.0.len(), 3);
+        assert_eq!(scene.0.len(), 2);
         assert_eq!(scene.pick(pos2(100., 21.)).unwrap().part, 7);
         let image = Pixmap::decode_png(&scene.png(200).unwrap()).unwrap();
         assert_eq!(image.pixel(100, 21), image.pixel(100, 100));
