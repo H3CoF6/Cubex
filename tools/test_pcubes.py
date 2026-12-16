@@ -40,6 +40,25 @@ class Geometry(unittest.TestCase):
 
 
 class Expressions(unittest.TestCase):
+    def test_custom_figure_paths_and_nested_arguments(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "Puzzles" / "Family"
+            folder.mkdir(parents=True)
+            figures = root / "Figures"
+            (folder / "part.xml").write_text(
+                r'<xml><Programmer>Test</Programmer><LoadFrom File="Puzzles\shared.xml" D="W*2"/></xml>')
+            (folder.parent / "shared.xml").write_text('<xml><Part/></xml>')
+            include = ET.fromstring('<Figure><LoadFrom File="part.xml" W="3"/></Figure>')
+            env = Environment()
+            nodes = list(expand(include, env, figures, {}, puzzle_dir=folder))
+            self.assertEqual([node.tag for node in nodes], ["Part"])
+            self.assertEqual(env.scalar("D"), 6)
+            (root / "outside.xml").write_text('<xml><Part/></xml>')
+            include[0].set("File", "../../outside.xml")
+            with self.assertRaises(Unsupported):
+                list(expand(include, env, figures, {}, puzzle_dir=folder))
+
     def test_repeated_template_dimensions_and_colors(self):
         with TemporaryDirectory() as directory:
             figures = Path(directory)

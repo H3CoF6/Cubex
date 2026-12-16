@@ -46,7 +46,7 @@ def catalog(directory, geometry=False):
                 definition = bandaged(root)
                 if definition:
                     record["definition"] = definition
-                elif result := planar(root, directory.parent / "Figures"):
+                elif result := planar(root, directory.parent / "Figures", path.parent):
                     record["definition"], record["palette"] = result
             except Unsupported as error:
                 record["geometry_skip"] = str(error)

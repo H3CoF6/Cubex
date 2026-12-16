@@ -63,6 +63,7 @@ impl Sticker {
 pub(super) struct Goal {
     pub(super) rule: SolvedRule,
     stickers: Arc<[Sticker]>,
+    overlapping: bool,
 }
 
 impl Assembly {
@@ -111,6 +112,7 @@ impl Assembly {
         {
             return Err("invalid plane count");
         }
+        let mut overlapping = false;
         if matches!(rule, Pattern | ColorPattern) {
             // Bound candidate lookup by the x coordinate without rounding positions
             // into buckets that could split nearly coincident coordinates.
@@ -121,13 +123,15 @@ impl Assembly {
                     .take_while(|t| t.center.x <= s.center.x + NEAR)
                     .any(|t| s.same_slot(*t))
                 {
-                    return Err("ambiguous sticker positions in pattern");
+                    overlapping = true;
+                    break;
                 }
             }
         }
         self.goal = Goal {
             rule,
             stickers: stickers.into(),
+            overlapping,
         };
         Ok(self)
     }
@@ -235,7 +239,46 @@ impl Assembly {
         true
     }
 
+    // Coincident stickers have no stable ordering. Compare each color's
+    // multiset of occupied slots, retaining repeated occurrences.
+    fn overlapping_pattern(&self, recolor: bool) -> bool {
+        let home = &self.goal.stickers;
+        let inverse = self.frame.rotation.conjugate();
+        let slots = |stickers: &[Sticker]| {
+            let mut result = BTreeMap::<usize, Vec<usize>>::new();
+            for s in stickers {
+                let start = home.partition_point(|t| t.center.x < s.center.x - NEAR);
+                let index = home[start..]
+                    .iter()
+                    .take_while(|t| t.center.x <= s.center.x + NEAR)
+                    .position(|t| s.same_slot(*t))?;
+                result.entry(s.color).or_default().push(start + index);
+            }
+            for ids in result.values_mut() {
+                ids.sort_unstable();
+            }
+            let mut groups: Vec<_> = result
+                .into_iter()
+                .map(|(color, ids)| ((!recolor).then_some(color), ids))
+                .collect();
+            groups.sort_unstable();
+            Some(groups)
+        };
+        let moved: Vec<_> = self
+            .stickers()
+            .map(|mut s| {
+                s.center = inverse * (s.center - self.frame.offset);
+                s.normal = inverse * s.normal;
+                s
+            })
+            .collect();
+        slots(home) == slots(&moved)
+    }
+
     fn pattern(&self, recolor: bool) -> bool {
+        if self.goal.overlapping {
+            return self.overlapping_pattern(recolor);
+        }
         let home = &self.goal.stickers;
         let mut used = vec![false; home.len()];
         let mut colors = BTreeMap::new();

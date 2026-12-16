@@ -79,7 +79,7 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。
 
-平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录读取模板。`LoadFrom` 支持用表达式传入尺寸、偏移和颜色等参数，每次加载都会在展开模板前重新求值。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
+平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录、`Puzzles` 子目录或当前拼图所在目录读取 XML 模板。解析相对路径后，模板必须位于 `Figures` 或 `Puzzles` 内。`LoadFrom` 支持用表达式传入尺寸、偏移和颜色等参数，每次加载都会在展开模板前重新求值。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。目录条目的 `palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
 支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。纹理及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
 
@@ -160,9 +160,9 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge
 | `"pattern"` | 按随动轴坐标系比对初始贴纸的顶点平均位置、法线和颜色，允许外观相同的块互换 |
 | `"color_pattern"` | 按 `pattern` 比对，允许对全部贴纸作一次统一的颜色置换 |
 
-前两种可在刚体上用 `unmarked_axis` 忽略沿指定初始轴的自转。`rigid` 需要至少一个有方向标记的刚体作参照。其他规则只读 `surface` 的贴纸，忽略裸面。图案规则不比较贴纸轮廓或贴图的旋转角，要求每个贴纸的位置与法线组合唯一。
+前两种可在刚体上用 `unmarked_axis` 忽略沿指定初始轴的自转。`rigid` 需要至少一个有方向标记的刚体作参照。其他规则只读 `surface` 的贴纸，忽略裸面。图案规则不比较贴纸轮廓或贴图的旋转角，同位置、同法线的多张贴纸按颜色和数量比较，允许换色时仍要求全局映射一致。
 
-导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。多套不同目标或保存图案后再次修改几何的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
+导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。保存后可整体旋转或平移模型及其参考轴。多套不同目标或保存后重新切割的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
 
 ```sh
 cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb Bump.xml" A0L1 A1L1 "A1L1'" "A0L1'"

@@ -132,3 +132,23 @@ fn center_spin_can_be_ignored_without_relaxing_other_parts() {
     assert!(!play(&spun, "X").is_solved());
     assert!(spun.with_solved_rule(SolvedRule::Pattern).is_err());
 }
+
+#[test]
+fn coincident_colors_still_require_one_global_permutation() {
+    let model = r#"{
+      "version":1,
+      "parts":[{"surface":[
+        {"min":[-1,-1,-1],"max":[1,1,1],"stickers":[0,1,2,3,4,5]},
+        {"min":[-1,-1,-1],"max":[1,1,1],"stickers":[6,6,6,6,6,6]}]}],
+      "turns":[
+        {"axis":[1,0,0],"min":null,"max":null,"degrees":{"X":90}},
+        {"axis":[1,0,0],"pivot":[0,1,0],"min":null,"max":null,"degrees":{"x":90}}
+      ]
+    }"#;
+    let p = load(model).unwrap();
+    assert!(solved(&p, SolvedRule::Pattern));
+    let x = play(&p, "X");
+    assert!(solved(&x, SolvedRule::ColorPattern));
+    assert!(!solved(&x, SolvedRule::Pattern));
+    assert!(!solved(&play(&p, "x"), SolvedRule::ColorPattern));
+}

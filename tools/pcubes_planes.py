@@ -1,5 +1,7 @@
 """Translate pCubes convex stock, plane operations and layered axes into Cubex."""
 from collections import Counter
+from functools import lru_cache
+from pathlib import Path
 import math
 import re
 from xml.etree import ElementTree as ET
@@ -168,6 +170,13 @@ def mesh(vertices, faces, stickers):
     vs = [vertices[i] for i in used]
     fs = [[remap[i] for i in face] for face in faces]
 
+    validate_mesh(tuple(map(tuple, vs)), tuple(map(tuple, fs)))
+    return {"vertices": vs, "faces": fs, "stickers": stickers}
+
+
+# The same geodesic mesh can be loaded hundreds of times with different colors.
+@lru_cache(maxsize=32)
+def validate_mesh(vs, fs):
     # Reject unsupported source geometry before it can invalidate a whole catalog.
     # Rust also validates standalone definitions and normalizes face winding.
     edges = Counter()
@@ -190,7 +199,6 @@ def mesh(vertices, faces, stickers):
                 raise Unsupported("non-convex face")
     if any(n != 2 for n in edges.values()) or len(vs)+len(fs) != len(edges)+2:
         raise Unsupported("open or non-manifold mesh")
-    return {"vertices": vs, "faces": fs, "stickers": stickers}
 
 
 def part(env, node, color):
@@ -292,7 +300,23 @@ def bind_arguments(node, env, reserved):
         env.values[key.lower()] = env.value(expr)
 
 
-def expand(section, env, figures, macros, depth=0):
+def figure_file(name, figures, puzzle_dir):
+    path = Path(name.strip().replace("\\", "/"))
+    if path.is_absolute() or path.suffix.lower() != ".xml":
+        raise Unsupported("invalid figure path")
+    roots = [figures.resolve()]
+    candidates = [figures.joinpath(*path.parts[1:])] if path.parts[0].lower() == "figures" else []
+    if puzzle_dir is not None:
+        roots.append((figures.parent / "Puzzles").resolve())
+        candidates.extend([figures.parent / path, puzzle_dir / path])
+    for candidate in candidates:
+        file = candidate.resolve()
+        if any(file.is_relative_to(root) for root in roots) and file.is_file():
+            return file
+    raise Unsupported("missing or inaccessible figure")
+
+
+def expand(section, env, figures, macros, depth=0, puzzle_dir=None):
     """Inline geometry macros in source order, sharing variables as pCubes does."""
     if depth > 32:
         raise Unsupported("nested figure limit exceeded")
@@ -311,18 +335,16 @@ def expand(section, env, figures, macros, depth=0):
             for _ in range(repeat):
                 for name in names:
                     env.consume()
-                    yield from expand(macros[name], env, figures, macros, depth+1)
+                    yield from expand(macros[name], env, figures, macros, depth+1, puzzle_dir)
         elif node.tag == "LoadFrom":
             if len(node):
                 raise Unsupported("nested LoadFrom content")
-            path = node.get("File", "")
-            if not re.fullmatch(r"Figures\\[\w ()-]+\.xml", path, re.I):
-                raise Unsupported("custom figure include")
-            file = figures / path.split("\\")[-1]
-            if file.resolve().parent != figures.resolve():
-                raise Unsupported("invalid figure")
+            file = figure_file(node.get("File", ""), figures, puzzle_dir)
             bind_arguments(node, env, ("File",))
-            yield from expand(ET.parse(file).getroot(), env, figures, macros, depth+1)
+            template = ET.parse(file).getroot()
+            yield from expand(template, env, figures, macros, depth+1, puzzle_dir)
+        elif depth and node.tag in ("Programmer", "Added", "Link"):
+            check(node)
         elif node.tag == "Script":
             check(node)
             env.script(node.text or "")
@@ -404,7 +426,7 @@ def construction(env, node, rules):
     raise Unsupported(f"unsupported Figure operation: {node.tag}")
 
 
-def translate(root, figures):
+def translate(root, figures, puzzle_dir=None):
     if root.find("Figure") is None:
         return None
     check(root, "Data_Version", "Interface Script Axes Figure Macros Procedures")
@@ -445,7 +467,7 @@ def translate(root, figures):
         elif section.tag == "Figure":
             if section.attrib:
                 raise Unsupported("custom Figure attributes")
-            for node in expand(section, env, figures, {}):
+            for node in expand(section, env, figures, {}, puzzle_dir=puzzle_dir):
                 if node.tag == "SaveSolvedState":
                     check(node)
                     if solved != "color_pattern" or not added:
@@ -525,9 +547,9 @@ def translate(root, figures):
     return definition, palette
 
 
-def planar(root, figures):
+def planar(root, figures, puzzle_dir=None):
     try:
-        return translate(root, figures)
+        return translate(root, figures, puzzle_dir)
     except Unsupported:
         raise
     except (ValueError, ArithmeticError, RecursionError, OSError, ET.ParseError) as exc:
