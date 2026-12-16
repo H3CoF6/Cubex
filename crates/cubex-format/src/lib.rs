@@ -554,6 +554,7 @@ mod tests {
         )
         .unwrap();
         assert!(puzzle.is_solved());
+        assert!(puzzle.invariant_color_directions());
         let pieces = puzzle.observe();
         assert_eq!(pieces.len(), 2);
         for piece in pieces {

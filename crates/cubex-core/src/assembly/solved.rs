@@ -165,6 +165,23 @@ impl Assembly {
         })
     }
 
+    /// A direction rule cannot detect any turn if every color occurs
+    /// on just one rigid part and the rule already holds.
+    pub fn invariant_color_directions(&self) -> bool {
+        if !matches!(
+            self.goal.rule,
+            SolvedRule::ColorDirections | SolvedRule::ColorAxes
+        ) || self.conflicting_color().is_some()
+        {
+            return false;
+        }
+        let mut owners = BTreeMap::new();
+        self.goal
+            .stickers
+            .iter()
+            .all(|s| *owners.entry(s.color).or_insert(s.part) == s.part)
+    }
+
     /// First conflicting sticker color for a same-direction goal.
     pub fn conflicting_color(&self) -> Option<usize> {
         match self.goal.rule {

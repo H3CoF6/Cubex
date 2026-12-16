@@ -67,6 +67,8 @@ cargo run -q -p cubex-format --example catalog -- catalog.json Cubic/Bandaged/Ba
 
 批量检查区分机械回到初态和满足复原规则。Masterdoderhombus Truncated 的银色（#AAAAAA）、Diametric Hexahedron Pocket 的橙色（#FF6000）、Evil Umbrella 的白色（#FFFFFF）在初态就各自朝向多个方向。这三个 XML 均使用默认同色同向规则，因此初态也会报未复原。检查器会列出冲突颜色。
 
+Axis of Insanity、Matrioshka 2、Tower Cube 和 Hexacle Cube 也有初态同色多向的情况。Curse 则相反，忽略含隐藏边的面后，12 种颜色各只有一个参与判定的面。检查器会报告每种颜色仅属于一个刚性零件且方向判定恒成立的模型，并跳过无效的打乱搜索。
+
 若正向首步都保持复原，检查器会尝试双向动作，最多搜索 4 步、5000 次尝试，并验证逆转。例如 Jet Diamond 的前三步可打乱，后三步回到初态。
 
 ```sh

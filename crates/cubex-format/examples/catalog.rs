@@ -98,6 +98,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reversed += 1;
                 left_goal += usize::from(left);
                 if initial && !left {
+                    if puzzle.invariant_color_directions() {
+                        eprintln!(
+                            "invariant direction goal (each color on one part): {}",
+                            entry.source
+                        );
+                        continue;
+                    }
                     // Some shapes require several turns before any color splits.
                     let mut budget = 5000;
                     let mut path = vec![];
