@@ -9,6 +9,8 @@ cubex-twistylab = { path = "crates/cubex-twistylab" }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 glam = "0.30"
 tiny-skia = "0.11"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.31"
 fastrand = "2"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }

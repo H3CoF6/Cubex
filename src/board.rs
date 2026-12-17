@@ -1,6 +1,6 @@
 use cubex_core::{
     Puzzle,
-    assembly::{Assembly, Block},
+    assembly::{Assembly, Block, Grip, Motion},
     cube::{Cube, Turn},
     geometry::Solid,
 };
@@ -302,6 +302,34 @@ impl Board {
             11 => Self::Pcubes(load_pcubes(include_str!("../assets/curvy_copter.json"))),
             12 => Self::Pcubes(load_pcubes(include_str!("../assets/helicopter_cube.json"))),
             _ => Self::Classic(Cube::default()),
+        }
+    }
+
+    /// All named hand placements, independent of whether a turn would work.
+    pub fn grips(&self) -> BTreeMap<String, Grip> {
+        match self {
+            Self::Classic(_) => {
+                let mut grips = BTreeMap::new();
+                for face in "RLUDFBMES".chars() {
+                    for suffix in ["", "'", "2", "2'"] {
+                        let name = format!("{face}{suffix}");
+                        let turn = Turn::parse(&name).unwrap();
+                        let d = f64::from(turn.layer);
+                        grips.insert(
+                            name,
+                            Grip {
+                                axis: V::AXES[turn.axis],
+                                pivot: V::ZERO,
+                                bands: vec![(d - 0.5, d + 0.5)],
+                                motion: Motion::Exact(turn.angle()),
+                            },
+                        );
+                    }
+                }
+                grips
+            }
+            Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.grips(),
+            Self::Pcubes(p) => p.assembly.grips(),
         }
     }
 

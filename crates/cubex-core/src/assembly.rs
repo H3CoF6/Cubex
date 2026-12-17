@@ -67,6 +67,16 @@ pub struct LayerAxisView {
     pub distances: Vec<f64>,
 }
 
+/// Requested regions before resolving rigid connections, stops or collisions.
+/// Distances are measured from the pivot along the current world axis.
+#[derive(Clone, Debug)]
+pub struct Grip {
+    pub axis: V,
+    pub pivot: V,
+    pub bands: Vec<(f64, f64)>,
+    pub motion: Motion,
+}
+
 /// The checked path in world coordinates, including any coupled layers.
 #[derive(Debug)]
 pub struct TurnPlan {
@@ -212,6 +222,56 @@ impl Assembly {
     /// Rotation of the layer axes relative to the initial puzzle frame.
     pub fn frame_rotation(&self) -> DQuat {
         self.frame.rotation
+    }
+
+    /// Unconditional control vocabulary. Even a blocked grip has a drawing.
+    pub fn grips(&self) -> BTreeMap<String, Grip> {
+        if let Some(rules) = &self.rules {
+            return rules
+                .moves
+                .iter()
+                .map(|(name, selection)| {
+                    let axis = &rules.axes[selection.axis];
+                    let cuts = &axis.distances;
+                    let bands = selection
+                        .layers
+                        .iter()
+                        .map(|&i| {
+                            let lo = if i == 0 {
+                                f64::NEG_INFINITY
+                            } else {
+                                cuts[i - 1]
+                            };
+                            let hi = cuts.get(i).copied().unwrap_or(f64::INFINITY);
+                            (lo, hi)
+                        })
+                        .collect();
+                    (
+                        name.clone(),
+                        Grip {
+                            axis: self.frame.rotation * axis.normal,
+                            pivot: self.frame.apply(axis.pivot),
+                            bands,
+                            motion: selection.motion,
+                        },
+                    )
+                })
+                .collect();
+        }
+        self.moves
+            .iter()
+            .map(|(name, t)| {
+                (
+                    name.clone(),
+                    Grip {
+                        axis: t.axis,
+                        pivot: t.pivot,
+                        bands: vec![(t.min, t.max)],
+                        motion: Motion::Exact(t.angle),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Current world placement of each layered axis for geometric picking.

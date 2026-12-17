@@ -16,6 +16,7 @@ pub struct Axis {
     pub follow_part: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub enum Motion {
     Exact(f64),
     /// Signed number of common stops to traverse, within one revolution.

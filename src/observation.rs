@@ -1,0 +1,317 @@
+//! Host-side adapter. Only the PNG and receipt cross the player boundary.
+mod markers;
+
+use crate::{
+    Board,
+    board::Surface,
+    scene::{Camera, PALETTE, Scene},
+};
+use cubex_core::{
+    Outcome, Puzzle, Session,
+    assembly::{Grip, Motion},
+};
+use eframe::egui::{Color32, Pos2, Vec2, pos2, vec2};
+use glam::{DMat3, DQuat, DVec3 as V};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Look,
+    Reference,
+    Controls,
+    Grip { name: String },
+    Along { name: String },
+    Orbit { yaw: f64, pitch: f64 },
+    Opposite,
+    Zoom { x: f32, y: f32, factor: f32 },
+    ResetView,
+    Turn { name: String },
+}
+
+pub struct Frame {
+    pub png: Vec<u8>,
+    pub receipt: Value,
+}
+
+pub struct Table {
+    session: Session<Board>,
+    reference: Vec<Surface>,
+    palette: Vec<Color32>,
+    size: u32,
+    scale: f32,
+    camera: Camera,
+    offset: Vec2,
+}
+
+fn sign(g: &Grip) -> f64 {
+    match g.motion {
+        Motion::Exact(a) => a.signum(),
+        Motion::Steps(n) => n.signum() as f64,
+    }
+}
+
+// Face the selected end. Central slices use the positive end.
+fn end(g: &Grip) -> V {
+    if g.bands
+        .iter()
+        .all(|&(lo, hi)| hi <= 0. || (lo == f64::NEG_INFINITY && hi.is_finite()))
+    {
+        -g.axis
+    } else {
+        g.axis
+    }
+}
+
+fn along(normal: V) -> DQuat {
+    let up = if normal.y.abs() > 0.999 {
+        -V::Z * normal.y.signum()
+    } else {
+        V::Y
+    };
+    let right = up.cross(normal).normalize();
+    DQuat::from_mat3(&DMat3::from_cols(right, normal.cross(right), normal)).inverse()
+}
+
+impl Table {
+    /// Host setup. Initial moves are never included in observations.
+    pub fn new(id: &str, size: u32, setup: &[String]) -> Result<Self, String> {
+        if !(256..=1536).contains(&size) {
+            return Err("size outside 256..1536".into());
+        }
+        let index = crate::cubes()
+            .iter()
+            .position(|spec| spec.id == id)
+            .ok_or("unknown puzzle")?;
+        let mut board = Board::load(index);
+        let reference = board.observe();
+        let palette = board
+            .palette()
+            .map(|rgb| {
+                rgb.into_iter()
+                    .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                    .collect()
+            })
+            .unwrap_or_else(|| PALETTE.to_vec());
+        for name in setup {
+            board = board
+                .attempt(name)
+                .ok_or_else(|| format!("invalid or blocked setup: {name}"))?;
+        }
+        let radius = reference
+            .iter()
+            .flat_map(|s| &s.solid.0)
+            .flat_map(|f| &f.vertices)
+            .map(|v| v.length())
+            .fold(0., f64::max) as f32;
+        if !radius.is_finite() || radius <= 0. {
+            return Err("empty geometry".into());
+        }
+        Ok(Self {
+            session: Session::new(board),
+            reference,
+            palette,
+            size,
+            scale: size as f32 * 0.46 / radius,
+            camera: Camera::default(),
+            offset: Vec2::ZERO,
+        })
+    }
+
+    pub fn apply(&mut self, command: Command) -> Result<Frame, String> {
+        let mut receipt = json!({});
+        let center = self.size as f32 * 0.5;
+        let mut reference = false;
+        let mut controls = false;
+        let mut grip = None;
+        match command {
+            Command::Look => (),
+            Command::Reference => reference = true,
+            Command::Controls => controls = true,
+            Command::Grip { name } => {
+                let g = self
+                    .session
+                    .puzzle()
+                    .grips()
+                    .remove(&name)
+                    .ok_or("unknown move")?;
+                grip = Some((name, g));
+            }
+            Command::Along { name } => {
+                let g = self
+                    .session
+                    .puzzle()
+                    .grips()
+                    .remove(&name)
+                    .ok_or("unknown move")?;
+                self.camera = Camera {
+                    q: along(end(&g)),
+                    zoom: 1.,
+                };
+                self.offset = Vec2::ZERO;
+            }
+            Command::Orbit { yaw, pitch } => {
+                if !yaw.is_finite() || !pitch.is_finite() {
+                    return Err("invalid angle".into());
+                }
+                self.camera.q = (DQuat::from_rotation_x(pitch.to_radians())
+                    * DQuat::from_rotation_y(-yaw.to_radians())
+                    * self.camera.q)
+                    .normalize();
+                self.offset = Vec2::ZERO;
+            }
+            Command::Opposite => {
+                self.camera.q =
+                    (DQuat::from_rotation_y(std::f64::consts::PI) * self.camera.q).normalize();
+                self.offset.x *= -1.;
+            }
+            Command::Zoom { x, y, factor } => {
+                if ![x, y].iter().all(|v| (0.0..=1.).contains(v)) || !(1.0..=6.).contains(&factor) {
+                    return Err("expected normalized x,y and zoom factor 1..6".into());
+                }
+                // Focus on a point in the *current* image, with absolute magnification.
+                let offset = (self.offset - vec2(x - 0.5, y - 0.5) * self.size as f32)
+                    * (factor / self.camera.zoom);
+                if offset.length() > center * factor {
+                    return Err("focus outside the puzzle viewport".into());
+                }
+                self.offset = offset;
+                self.camera.zoom = factor;
+            }
+            Command::ResetView => {
+                self.camera = Camera::default();
+                self.offset = Vec2::ZERO;
+            }
+            Command::Turn { name } => {
+                if !self.session.puzzle().grips().contains_key(&name) {
+                    return Err("unknown move".into());
+                }
+                let event = self.session.play(name);
+                receipt["outcome"] = json!(match event.outcome {
+                    Outcome::Blocked => "blocked",
+                    Outcome::Applied => "applied",
+                });
+            }
+        }
+        receipt["solved"] = json!(self.session.is_solved());
+        let current;
+        let parts = if reference {
+            &self.reference
+        } else {
+            current = self.session.observe();
+            &current
+        };
+        let origin = pos2(center, center) + self.offset;
+        let scale = self.scale * self.camera.zoom;
+        let scene = Scene::new(parts, self.camera, origin, scale, None, &self.palette);
+        let layer = scene.raster_grip(self.size, grip.as_ref().map(|(_, g)| g))?;
+        let mut image = Pixmap::new(self.size, self.size).ok_or("image allocation failed")?;
+        image.fill(tiny_skia::Color::from_rgba8(235, 240, 248, 255));
+        image.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        if controls || grip.is_some() {
+            let marks = if let Some((name, g)) = grip {
+                vec![(name, g)]
+            } else {
+                let mut axes: Vec<Vec<(String, Grip)>> = vec![];
+                for (name, g) in self.session.puzzle().grips() {
+                    if let Some(group) = axes.iter_mut().find(|group| {
+                        let other = &group[0].1;
+                        other.axis.distance(g.axis) < 1e-7 && other.pivot.distance(g.pivot) < 1e-7
+                    }) {
+                        group.push((name, g));
+                    } else {
+                        axes.push(vec![(name, g)]);
+                    }
+                }
+                let mut legend = json!({});
+                let mut labels = Vec::new();
+                for mut group in axes {
+                    // Prefer the nearest outer layer and the unsuffixed name.
+                    let facing = (self.camera.q * group[0].1.axis).z >= 0.;
+                    group.sort_by(|(a, g), (b, h)| {
+                        let depth = |g: &Grip| {
+                            g.bands
+                                .iter()
+                                .map(|&(lo, hi)| if facing { lo } else { -hi })
+                                .fold(f64::INFINITY, f64::min)
+                        };
+                        depth(h)
+                            .total_cmp(&depth(g))
+                            .then(a.len().cmp(&b.len()))
+                            .then(a.cmp(b))
+                    });
+                    legend[&group[0].0] = json!(group.iter().map(|(n, _)| n).collect::<Vec<_>>());
+                    labels.push(group.remove(0));
+                }
+                receipt["axes"] = legend;
+                labels
+            };
+            let view = self.camera.q.inverse() * V::Z;
+            let mut occupied = Vec::new();
+            for (name, g) in marks {
+                let dot = view.dot(g.axis);
+                let normal = if dot < 0. { -g.axis } else { g.axis };
+                let point = axis_surface(parts, g.pivot, normal);
+                let anchor = origin + self.camera.vector(point) * scale;
+                let dir = if dot.abs() < 1e-6 {
+                    None
+                } else {
+                    Some(sign(&g) * dot < 0.)
+                };
+                let tangent = self.camera.vector(g.axis.cross(view) * sign(&g));
+                markers::draw(&mut image, anchor, &name, dir, tangent, &mut occupied);
+                if !controls {
+                    receipt["move"] = json!(name);
+                    receipt["direction"] = json!(match dir {
+                        Some(true) => "cw",
+                        Some(false) => "ccw",
+                        None => "edge_on",
+                    });
+                    match g.motion {
+                        Motion::Exact(r) => {
+                            receipt["degrees"] = json!((r.to_degrees().abs() * 1e4).round() / 1e4)
+                        }
+                        Motion::Steps(n) => receipt["steps"] = json!(n.unsigned_abs()),
+                    }
+                }
+            }
+        }
+        Ok(Frame {
+            png: image.encode_png().map_err(|e| e.to_string())?,
+            receipt,
+        })
+    }
+}
+
+// Intersect the control axis with the outermost outward-facing polygon.
+// A tip, an edge and an offset face all use the same projection.
+fn axis_surface(parts: &[Surface], pivot: V, normal: V) -> V {
+    let distance = parts
+        .iter()
+        .flat_map(|s| &s.solid.0)
+        .filter_map(|f| {
+            let dot = f.normal.dot(normal);
+            if dot < 1e-7 {
+                return None;
+            }
+            let d = (f.vertices[0] - pivot).dot(f.normal) / dot;
+            let p = pivot + normal * d;
+            f.vertices
+                .iter()
+                .zip(f.vertices.iter().cycle().skip(1))
+                .all(|(&a, &b)| (b - a).cross(p - a).dot(f.normal) >= -1e-8)
+                .then_some(d)
+        })
+        .max_by(f64::total_cmp)
+        .unwrap_or(0.);
+    pivot + normal * distance
+}
