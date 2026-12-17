@@ -1,4 +1,5 @@
 //! Host-side adapter. Only the PNG and receipt cross the player boundary.
+mod axes;
 mod markers;
 
 use crate::{
@@ -20,15 +21,46 @@ use tiny_skia::{Pixmap, PixmapPaint, Transform};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Look,
+    Sheet,
+    Axes,
+    Face {
+        axis: String,
+        side: i8,
+    },
+    Hold {
+        axis: String,
+        region: usize,
+        degrees: Option<f64>,
+        steps: Option<i32>,
+    },
+    Twist {
+        axis: String,
+        region: usize,
+        degrees: Option<f64>,
+        steps: Option<i32>,
+    },
     Reference,
     Controls,
-    Grip { name: String },
-    Along { name: String },
-    Orbit { yaw: f64, pitch: f64 },
+    Grip {
+        name: String,
+    },
+    Along {
+        name: String,
+    },
+    Orbit {
+        yaw: f64,
+        pitch: f64,
+    },
     Opposite,
-    Zoom { x: f32, y: f32, factor: f32 },
+    Zoom {
+        x: f32,
+        y: f32,
+        factor: f32,
+    },
     ResetView,
-    Turn { name: String },
+    Turn {
+        name: String,
+    },
 }
 
 pub struct Frame {
@@ -37,6 +69,7 @@ pub struct Frame {
 }
 
 pub struct Table {
+    axes: axes::Axes,
     session: Session<Board>,
     reference: Vec<Surface>,
     palette: Vec<Color32>,
@@ -86,6 +119,7 @@ impl Table {
             .position(|spec| spec.id == id)
             .ok_or("unknown puzzle")?;
         let mut board = Board::load(index);
+        let axes = axes::Axes::new(&board);
         let reference = board.observe();
         let palette = board
             .palette()
@@ -110,6 +144,7 @@ impl Table {
             return Err("empty geometry".into());
         }
         Ok(Self {
+            axes,
             session: Session::new(board),
             reference,
             palette,
@@ -120,14 +155,104 @@ impl Table {
         })
     }
 
+    // Six independent, fixed views with no change to the interactive camera.
+    fn sheet(&self) -> Result<Frame, String> {
+        if !matches!(self.session.puzzle(), Board::Classic(_)) {
+            return Err("sheet is for 3x3".into());
+        }
+        let parts = self.session.observe();
+        let n = self.size / 2;
+        let mut image = Pixmap::new(3 * n, 2 * n).ok_or("image allocation failed")?;
+        image.fill(tiny_skia::Color::from_rgba8(235, 240, 248, 255));
+        for (i, normal) in [V::Y, V::Z, V::X, -V::Y, -V::Z, -V::X]
+            .into_iter()
+            .enumerate()
+        {
+            let c = n as f32 / 2.;
+            let camera = Camera {
+                q: along(normal),
+                zoom: 1.,
+            };
+            let scene = Scene::new(
+                &parts,
+                camera,
+                pos2(c, c),
+                n as f32 * 0.29,
+                None,
+                &self.palette,
+            );
+            let panel = scene.raster_grip(n, None)?;
+            image.draw_pixmap(
+                (n * (i as u32 % 3)) as i32,
+                (n * (i as u32 / 3)) as i32,
+                panel.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        }
+        Ok(Frame {
+            png: image.encode_png().map_err(|e| e.to_string())?,
+            receipt: json!({"rows":[["B+","C+","A+"],["B-","C-","A-"]],"solved":self.session.is_solved()}),
+        })
+    }
+
     pub fn apply(&mut self, command: Command) -> Result<Frame, String> {
         let mut receipt = json!({});
         let center = self.size as f32 * 0.5;
         let mut reference = false;
         let mut controls = false;
+        let mut geometry = false;
         let mut grip = None;
         match command {
             Command::Look => (),
+            Command::Sheet => return self.sheet(),
+            Command::Axes => {
+                controls = true;
+                geometry = true;
+            }
+            Command::Face { axis, side } => {
+                if !matches!(side, -1 | 1) {
+                    return Err("side must be 1 or -1".into());
+                }
+                let name = &self.axes.names(&axis, 1)?[0];
+                self.camera = Camera {
+                    q: along(self.session.puzzle().grips()[name].axis * side as f64),
+                    zoom: 1.,
+                };
+                self.offset = Vec2::ZERO;
+            }
+            Command::Hold {
+                axis,
+                region,
+                degrees,
+                steps,
+            } => {
+                let board = self.session.puzzle();
+                let name = self.axes.resolve(board, &axis, region, degrees, steps)?;
+                grip = Some((
+                    format!("{axis}{region}"),
+                    board.grips().remove(&name).unwrap(),
+                ));
+            }
+            Command::Twist {
+                axis,
+                region,
+                degrees,
+                steps,
+            } => {
+                let board = self.session.puzzle();
+                let name = self.axes.resolve(board, &axis, region, degrees, steps)?;
+                let angle = board
+                    .plan(&name)
+                    .ok()
+                    .map(|p| (-p.angle.to_degrees() * 1e6).round() / 1e6);
+                let mut frame = self.apply(Command::Turn { name })?;
+                if let Some(d) = angle {
+                    frame.receipt["degrees"] = json!(d);
+                }
+                return Ok(frame);
+            }
             Command::Reference => reference = true,
             Command::Controls => controls = true,
             Command::Grip { name } => {
@@ -220,6 +345,12 @@ impl Table {
         if controls || grip.is_some() {
             let marks = if let Some((name, g)) = grip {
                 vec![(name, g)]
+            } else if geometry {
+                let (legend, marks) = self
+                    .axes
+                    .legend(&self.session.puzzle().grips(), self.camera);
+                receipt["axes"] = legend;
+                marks
             } else {
                 let mut axes: Vec<Vec<(String, Grip)>> = vec![];
                 for (name, g) in self.session.puzzle().grips() {

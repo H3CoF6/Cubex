@@ -120,3 +120,83 @@ fn bagua_axes_follow_the_frame_even_when_a_turn_is_blocked() {
         }
     }
 }
+
+#[test]
+fn signed_axis_actions_are_camera_independent_and_sheet_is_read_only() {
+    let mut table = Table::new("3x3", 256, &["L".into(), "D".into(), "B".into()]).unwrap();
+    let sheet = table.apply(Sheet).unwrap();
+    let rear = table
+        .apply(Face {
+            axis: "C".into(),
+            side: -1,
+        })
+        .unwrap();
+    assert_eq!(table.apply(Sheet).unwrap().png, sheet.png);
+    assert_eq!(table.apply(Look).unwrap().png, rear.png);
+    for (degrees, steps) in [(Some(45.), None), (Some(90.), Some(1)), (None, None)] {
+        assert!(
+            table
+                .apply(Twist {
+                    axis: "C".into(),
+                    region: 3,
+                    degrees,
+                    steps
+                })
+                .is_err()
+        );
+        assert_eq!(table.apply(Look).unwrap().png, rear.png);
+    }
+    for axis in ["C", "B", "A"] {
+        let frame = table
+            .apply(Twist {
+                axis: axis.into(),
+                region: 3,
+                degrees: None,
+                steps: Some(1),
+            })
+            .unwrap();
+        assert_eq!(frame.receipt["degrees"], 90.);
+        assert_eq!(frame.receipt["solved"], axis == "A");
+    }
+}
+
+#[test]
+fn geometric_previews_distinguish_puppet_grips_and_allow_blocked_attempts() {
+    let mut t = Table::new("puppet", 256, &["u".into()]).unwrap();
+    let mut found_blocked = false;
+    let mut found_inverse = false;
+    for axis in ["A", "B", "C"] {
+        let mut preview = |region| {
+            t.apply(Hold {
+                axis: axis.into(),
+                region,
+                degrees: Some(90.),
+                steps: None,
+            })
+            .unwrap()
+        };
+        let first = preview(1);
+        assert_ne!(first.png, preview(2).png);
+        assert!(first.receipt.get("outcome").is_none());
+        for region in [1, 2] {
+            for d in [90., -90.] {
+                let mut trial = Table::new("puppet", 256, &["u".into()]).unwrap();
+                let result = trial
+                    .apply(Twist {
+                        axis: axis.into(),
+                        region,
+                        degrees: Some(d),
+                        steps: None,
+                    })
+                    .unwrap();
+                if result.receipt["outcome"] == "blocked" {
+                    assert!(result.receipt.get("degrees").is_none());
+                    assert_eq!(result.png, t.apply(Look).unwrap().png);
+                    found_blocked = true;
+                }
+                found_inverse |= result.receipt["solved"] == true;
+            }
+        }
+    }
+    assert!(found_blocked && found_inverse);
+}

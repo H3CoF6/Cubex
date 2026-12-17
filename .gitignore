@@ -1,1 +1,3 @@
 /target
+/.local/agent/
+/tools/__pycache__/
