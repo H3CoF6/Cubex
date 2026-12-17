@@ -7,10 +7,10 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 - 左侧菜单栏可收起为图标栏，包含魔方模拟、Agent 模式、多 Agent 竞速、深浅模式切换和设置。
 - 拖动色块转层，短距离试转后松手会回弹。拖动空白处或按住右键拖动可改变视角，滚轮缩放。
 - 按 R、L、U、D、F、B 转动外层，M、E、S 转动中层。按住 Shift 反向转动。记号跟随魔方的坐标轴，右上角的方向标随视角更新。
-- 右侧面板提供打乱和复原。打乱按零件数动态决定步数（零件数的 3/4，至少 20 步）做随机转动，结束后开始计时和计步；复原回到复原态并清空步骤。打乱步骤和我的步骤默认收起，点击展开查看。
-- 右侧面板底部是带搜索的魔方选择器。设置页提供魔方元数据导入入口和多个 OpenAI 兼容的 AI 配置，配置保存在用户配置目录的 `cubex/ai.json`。
+- 右侧面板提供打乱、复原和「查看步骤」。打乱按零件数动态决定步数（零件数的 3/4，至少 20 步）做随机转动，结束后开始计时和计步；复原回到复原态并清空步骤。打乱步骤和我的步骤显示在独立的小窗口中，点击「查看步骤」打开或关闭，控制面板下方留给魔方列表。
+- 右侧面板底部是带搜索的魔方选择器，列出全部可加载的 pCubes 魔方。设置页提供魔方元数据导入入口和多个 OpenAI 兼容的 AI 配置，配置保存在用户配置目录的 `cubex/ai.json`。
 
-在右侧选择器切换内置魔方会重置局面、计时和步骤。所有内置魔方均支持拖拽、打乱和复原。遇到机械阻挡时，左上角显示动作和原因，局面和步数保持不变。异形魔方的拖动会按点击位置的局部运动方向选择转轴和所在层，不要求转轴沿世界坐标轴。
+切换魔方会重置局面、计时和步骤。前 13 个是内置精选魔方，之后 4016 个来自打包的 pCubes 目录 `assets/pcubes_catalog.json.gz`，支持按名称、菜单路径、作者和原文件名搜索。选择新模型时只加载对应的定义。所有内置和目录魔方均支持拖拽、打乱和复原。遇到机械阻挡时，左上角显示动作和原因，局面和步数保持不变。异形魔方的拖动会按点击位置的局部运动方向选择转轴和所在层，不要求转轴沿世界坐标轴；使用 `turns` 的旧式定义按各层角度选择转动方向。
 
 - Puppet I（傀儡 1 号）使用下文的离线分享样本，从复原态开始。R、U、F 转一层，L、D、B 对应宽转 r、u、f。按住 Shift 反向，按住空格再按键或拖动可做有方向的半转。例如按 D 做 u，此时 R 可以转，Shift + R 会被挡住。
 - 大雁八卦（DaYan Bagua）使用 Skallos 编写的 pCubes `Other cubes/OctoCube/Bagua.xml`，包含 146 个零件。按键或拖动每步转 45°，中层转动后方向标和选层跟随转轴。六个中心的卦纹由桌面端绘制，复原沿用原模型的颜色方向规则，不检查中心图案朝向。
@@ -84,7 +84,7 @@ B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模�
 
 平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录、`Puzzles` 子目录或当前拼图所在目录读取 XML 模板。解析相对路径后，模板必须位于 `Figures` 或 `Puzzles` 内。`LoadFrom` 支持用表达式传入尺寸、偏移和颜色等参数，每次加载都会在展开模板前重新求值。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。`Color="-1"` 表示没有贴纸的裸面，用于鬼魔方和曲线直升机等先建素体再切割着色的模型；`palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
 
-支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。纹理及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，也展开 `Part` 的 `Vertices` 和 `Faces` 中的 `ExecMacro` 与 `Script`；参数在重复执行前绑定一次，嵌套深度和总步数受限。纹理及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
 
 `Cylinder` 和 `Circle` 沿用 pCubes 的 64 等分。圆柱由 `base`、`top` 和 `radius` 定位，`sticker` 指定侧面颜色，`caps` 按底面、顶面排列。圆片使用 `base` 指向 `center` 的方向作为法线，切割后仍为单面，厚度为零。
 
@@ -171,3 +171,14 @@ cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge
 cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb Bump.xml" A0L1 A1L1 "A1L1'" "A0L1'"
 cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb-F (4 colors closed).xml" A0L1 A1L1 "A1L1'" "A0L1'"
 ```
+
+## 桌面魔方目录与批量自检
+
+桌面端把所有能加载的 pCubes 定义压缩保存在 `assets/pcubes_catalog.json.gz`。目录文件第一行是名称、菜单、作者和原文件路径等元数据，之后每行是一个带调色板的 Cubex 定义。生成步骤如下：
+
+```sh
+python3 -B tools/import_pcubes.py ../pCubes/Puzzles --geometry > .local/catalog.json
+python3 -B tools/build_catalog.py .local/catalog.json assets/pcubes_catalog.json.gz
+```
+
+`build_catalog.py` 会去掉已有内置精选条目的重复模型，以及初态所有转动都被挡住的 Orbo 和 Rainbow Ball - Large。运行 `tools/self_check.sh [../pCubes/Puzzles]` 可一次完成 Python 单元测试、完整目录试转逆转检查，以及桌面目录逐项加载、首步转动、逆转回初态的检查；传入 Puzzles 目录时会先重新生成目录，否则使用已有的 `.local/catalog.json`。也可以单独运行 `cargo run -q -- --check-catalog` 检查打包的桌面目录。

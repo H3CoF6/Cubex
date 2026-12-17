@@ -81,7 +81,7 @@ fn wall_drag_and_keyboard_round_trip() {
 fn scramble_and_switch() {
     fastrand::seed(42);
     let mut app = Cubex::default();
-    for i in 0..CUBES.len() {
+    for i in 0..board::BUILTIN_CUBES {
         app.select_cube(i);
         app.scramble();
         let expected = (app.session.puzzle().part_count() * 3 / 4).max(20);

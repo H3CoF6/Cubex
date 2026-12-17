@@ -395,6 +395,7 @@ dependencies = [
  "cubex-twistylab",
  "eframe",
  "fastrand",
+ "flate2",
  "glam",
  "serde",
  "serde_json",

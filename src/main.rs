@@ -12,92 +12,102 @@ use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, fs, path::PathBuf};
 
 pub struct CubeSpec {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub size: &'static str,
-    pub keywords: &'static str,
+    pub id: String,
+    pub name: String,
+    pub size: String,
+    /// Lowercase text matched by the puzzle search box.
+    pub keywords: String,
 }
 
-pub const CUBES: &[CubeSpec] = &[
+fn builtin_spec(id: &str, name: &str, size: &str, keywords: &str) -> CubeSpec {
     CubeSpec {
-        id: "3x3",
-        name: "经典三阶",
-        size: "3 × 3 × 3",
-        keywords: "3x3 三阶 classic cube",
-    },
-    CubeSpec {
-        id: "puppet",
-        name: "傀儡 1 号",
-        size: "Puppet I · 异形三阶",
-        keywords: "puppet i puppet 1 异形三阶 傀儡一号 傀儡 1 号 傀儡1号",
-    },
-    CubeSpec {
-        id: "wallcube",
-        name: "Wallcube",
-        size: "3 × 3 × 4",
-        keywords: "3x3x4 pcubes",
-    },
-    CubeSpec {
-        id: "bagua",
-        name: "大雁八卦",
-        size: "Bagua · 45°",
-        keywords: "dayan bagua da yan ba gua 大雁八卦魔方 异形 pcubes",
-    },
-    CubeSpec {
-        id: "skewb",
-        name: "斜转魔方",
-        size: "Skewb · 120°",
-        keywords: "skewb 斜转魔方 异形 pcubes",
-    },
-    CubeSpec {
-        id: "pyraminx",
-        name: "金字塔魔方",
-        size: "Pyraminx · 120°",
-        keywords: "pyraminx 金字塔魔方 异形 pcubes",
-    },
-    CubeSpec {
-        id: "megaminx",
-        name: "五魔方",
-        size: "Megaminx · 12 色",
-        keywords: "megaminx 五魔方 十二面体 异形 pcubes",
-    },
-    CubeSpec {
-        id: "mastermorphix",
-        name: "变形金字塔",
-        size: "Mastermorphix · 四面体",
-        keywords: "mastermorphix morphix 变形金字塔 异形 pcubes",
-    },
-    CubeSpec {
-        id: "axis",
-        name: "轴魔方",
-        size: "Axis Cube · 异形三阶",
-        keywords: "axis cube 轴魔方 异形三阶 pcubes",
-    },
-    CubeSpec {
-        id: "mirror",
-        name: "镜面魔方",
-        size: "Mirror Cube · 单色",
-        keywords: "mirror cube bump 镜面魔方 异形三阶 pcubes",
-    },
-    CubeSpec {
-        id: "ghost",
-        name: "鬼魔方",
-        size: "Ghost Cube · 单色",
-        keywords: "ghost cube 鬼魔方 异形三阶 pcubes",
-    },
-    CubeSpec {
-        id: "curvy",
-        name: "曲线直升机",
-        size: "Curvy Copter · 摇移",
-        keywords: "curvy copter 曲线直升机 直升机魔方 异形 pcubes",
-    },
-    CubeSpec {
-        id: "helicopter",
-        name: "直升机魔方",
-        size: "Helicopter Cube · 摇移",
-        keywords: "helicopter cube 直升机魔方 异形 pcubes",
-    },
-];
+        id: id.into(),
+        name: name.into(),
+        size: size.into(),
+        keywords: format!("{name} {size} {id} {keywords}").to_lowercase(),
+    }
+}
+
+/// Built-in featured puzzles followed by every pCubes model Cubex can load.
+pub fn cubes() -> &'static Vec<CubeSpec> {
+    static CUBES: std::sync::OnceLock<Vec<CubeSpec>> = std::sync::OnceLock::new();
+    CUBES.get_or_init(|| {
+        let mut specs = vec![
+            builtin_spec("3x3", "经典三阶", "3 × 3 × 3", "3x3 三阶 classic cube"),
+            builtin_spec(
+                "puppet",
+                "傀儡 1 号",
+                "Puppet I · 异形三阶",
+                "puppet i puppet 1 异形三阶 傀儡一号 傀儡 1 号 傀儡1号",
+            ),
+            builtin_spec("wallcube", "Wallcube", "3 × 3 × 4", "3x3x4 pcubes"),
+            builtin_spec(
+                "bagua",
+                "大雁八卦",
+                "Bagua · 45°",
+                "dayan bagua da yan ba gua 大雁八卦魔方 异形 pcubes",
+            ),
+            builtin_spec("skewb", "斜转魔方", "Skewb · 120°", "skewb 斜转魔方 异形 pcubes"),
+            builtin_spec(
+                "pyraminx",
+                "金字塔魔方",
+                "Pyraminx · 120°",
+                "pyraminx 金字塔魔方 异形 pcubes",
+            ),
+            builtin_spec(
+                "megaminx",
+                "五魔方",
+                "Megaminx · 12 色",
+                "megaminx 五魔方 十二面体 异形 pcubes",
+            ),
+            builtin_spec(
+                "mastermorphix",
+                "变形金字塔",
+                "Mastermorphix · 四面体",
+                "mastermorphix morphix 变形金字塔 异形 pcubes",
+            ),
+            builtin_spec(
+                "axis",
+                "轴魔方",
+                "Axis Cube · 异形三阶",
+                "axis cube 轴魔方 异形三阶 pcubes",
+            ),
+            builtin_spec(
+                "mirror",
+                "镜面魔方",
+                "Mirror Cube · 单色",
+                "mirror cube bump 镜面魔方 异形三阶 pcubes",
+            ),
+            builtin_spec(
+                "ghost",
+                "鬼魔方",
+                "Ghost Cube · 单色",
+                "ghost cube 鬼魔方 异形三阶 pcubes",
+            ),
+            builtin_spec(
+                "curvy",
+                "曲线直升机",
+                "Curvy Copter · 摇移",
+                "curvy copter 曲线直升机 直升机魔方 异形 pcubes",
+            ),
+            builtin_spec(
+                "helicopter",
+                "直升机魔方",
+                "Helicopter Cube · 摇移",
+                "helicopter cube 直升机魔方 异形 pcubes",
+            ),
+        ];
+        for (i, entry) in board::catalog_entries().iter().enumerate() {
+            specs.push(CubeSpec {
+                id: format!("pcubes-{i}"),
+                name: entry.name.clone(),
+                size: entry.menu.clone(),
+                keywords: format!("{} {}", entry.search, entry.source).to_lowercase(),
+            });
+        }
+        specs
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -299,8 +309,7 @@ pub struct Cubex {
     pub phase: Phase,
     pub started_at: Option<f64>,
     pub elapsed: f64,
-    pub show_scramble: bool,
-    pub show_moves: bool,
+    pub steps_open: bool,
     pub cube_query: String,
     pub settings: SettingsState,
 }
@@ -325,8 +334,7 @@ impl Default for Cubex {
             phase: Phase::Idle,
             started_at: None,
             elapsed: 0.,
-            show_scramble: false,
-            show_moves: false,
+            steps_open: false,
             cube_query: String::new(),
             settings: SettingsState::load(),
         }
@@ -386,7 +394,7 @@ impl Cubex {
     }
 
     fn select_cube(&mut self, index: usize) {
-        self.cube = index.min(CUBES.len() - 1);
+        self.cube = index.min(cubes().len() - 1);
         self.reset_cube();
         self.cube_query.clear();
     }
@@ -478,7 +486,86 @@ impl Cubex {
 #[cfg(test)]
 mod desktop_tests;
 
+fn is_home(board: &Board) -> Option<bool> {
+    match board {
+        Board::Classic(c) => Some(c.is_solved()),
+        Board::Puppet(a) | Board::Wall(a) | Board::Bagua(a) => Some(a.is_home()),
+        Board::Pcubes(p) => Some(p.assembly.is_home()),
+    }
+}
+
+/// Headless self-check of every bundled puzzle: load, open, reverse, return home.
+fn check_catalog() -> i32 {
+    let specs = cubes();
+    let mut failures = 0;
+    let mut initially_unsolved = 0;
+    let mut checked = 0;
+    for (index, spec) in specs.iter().enumerate() {
+        let board = match std::panic::catch_unwind(|| Board::load(index)) {
+            Ok(board) => board,
+            Err(_) => {
+                failures += 1;
+                eprintln!("load panic: {index} {}", spec.name);
+                continue;
+            }
+        };
+        if board.observe().is_empty() {
+            failures += 1;
+            eprintln!("empty model: {index} {}", spec.name);
+            continue;
+        }
+        let initial = board.is_solved();
+        if !initial {
+            initially_unsolved += 1;
+        }
+        let home = is_home(&board);
+        let mut verified = false;
+        for name in board.scramble_options() {
+            if name.ends_with('\'') {
+                continue;
+            }
+            let Some(moved) = board.attempt(&name) else {
+                continue;
+            };
+            let inverse = name
+                .strip_suffix('\'')
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{name}'"));
+            match moved.attempt(&inverse) {
+                Some(back) if back.is_solved() == initial && is_home(&back) == home => {
+                    verified = true;
+                    break;
+                }
+                Some(_) => {
+                    failures += 1;
+                    eprintln!("bad reverse: {index} {} ({name})", spec.name);
+                    verified = true;
+                    break;
+                }
+                None => {
+                    failures += 1;
+                    eprintln!("cannot reverse: {index} {} ({name})", spec.name);
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if !verified {
+            failures += 1;
+            eprintln!("no verified opening: {index} {}", spec.name);
+        }
+        checked += 1;
+    }
+    println!(
+        "{checked} puzzles checked ({initially_unsolved} initially unsolved), {failures} failures"
+    );
+    i32::from(failures > 0)
+}
+
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--check-catalog") {
+        std::process::exit(check_catalog());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180., 760.])

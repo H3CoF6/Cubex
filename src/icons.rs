@@ -10,8 +10,6 @@ pub enum Icon {
     Gear,
     ChevronLeft,
     ChevronRight,
-    ChevronDown,
-    ChevronUp,
     Search,
     Shuffle,
     Reset,
@@ -128,8 +126,6 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
         }
         Icon::ChevronLeft => line(&[(0.3, -0.5), (-0.22, 0.), (0.3, 0.5)]),
         Icon::ChevronRight => line(&[(-0.3, -0.5), (0.22, 0.), (-0.3, 0.5)]),
-        Icon::ChevronDown => line(&[(-0.5, -0.25), (0., 0.27), (0.5, -0.25)]),
-        Icon::ChevronUp => line(&[(-0.5, 0.25), (0., -0.27), (0.5, 0.25)]),
         Icon::Search => {
             p.circle_stroke(pt(-0.16, -0.16), 0.46 * s, stroke);
             line(&[(0.22, 0.22), (0.72, 0.72)]);

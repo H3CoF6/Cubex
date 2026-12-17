@@ -1,3 +1,4 @@
+use flate2::read::GzDecoder;
 use cubex_core::{
     Puzzle,
     assembly::{Assembly, Block},
@@ -5,8 +6,13 @@ use cubex_core::{
     geometry::Solid,
 };
 use glam::DVec3 as V;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::OnceLock;
+
+pub const BUILTIN_CUBES: usize = 13;
 
 const PCUBES_PALETTE: [[u8; 3]; 6] = [
     [200, 0, 0],
@@ -18,11 +24,21 @@ const PCUBES_PALETTE: [[u8; 3]; 6] = [
 ];
 
 #[derive(Clone)]
+struct StrictTurn {
+    axis: usize,
+    min: f64,
+    max: f64,
+    names: Vec<(String, f64)>,
+}
+
+#[derive(Clone)]
 pub struct Pcubes {
     pub assembly: Assembly,
     pub palette: Vec<[u8; 3]>,
     drag_moves: BTreeMap<(usize, usize, bool), String>,
     drag_steps: BTreeMap<(usize, usize, bool), String>,
+    strict_axes: Vec<(V, V)>,
+    strict_turns: Vec<StrictTurn>,
     moves: Vec<String>,
 }
 
@@ -51,7 +67,56 @@ pub struct Path {
     pub angle: f64,
 }
 
-fn load_pcubes(json: &'static str) -> Pcubes {
+#[derive(Deserialize)]
+struct CatalogMeta {
+    source: String,
+    name: String,
+    menu: String,
+    inventor: String,
+    keywords: String,
+}
+
+pub struct CatalogEntry {
+    pub source: String,
+    pub name: String,
+    pub menu: String,
+    pub search: String,
+    pub definition: String,
+}
+
+/// All playable pCubes puzzles bundled with the desktop app.
+pub fn catalog_entries() -> &'static [CatalogEntry] {
+    static CATALOG: OnceLock<Vec<CatalogEntry>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let bytes = include_bytes!("../assets/pcubes_catalog.json.gz");
+        let mut text = String::new();
+        GzDecoder::new(&bytes[..])
+            .read_to_string(&mut text)
+            .expect("decompress embedded puzzle catalog");
+        let mut lines = text.lines();
+        let metas: Vec<CatalogMeta> = serde_json::from_str(lines.next().expect("catalog metadata"))
+            .expect("parse catalog metadata");
+        let definitions: Vec<String> = lines.map(str::to_owned).collect();
+        assert_eq!(metas.len(), definitions.len(), "catalog entry count");
+        metas
+            .into_iter()
+            .zip(definitions)
+            .map(|(meta, definition)| CatalogEntry {
+                search: format!(
+                    "{} {} {} {} {}",
+                    meta.name, meta.menu, meta.source, meta.inventor, meta.keywords
+                )
+                .to_lowercase(),
+                source: meta.source,
+                name: meta.name,
+                menu: meta.menu,
+                definition,
+            })
+            .collect()
+    })
+}
+
+fn load_pcubes(json: &str) -> Pcubes {
     let (assembly, palette) =
         cubex_format::load_with_palette(json).expect("embedded pCubes definition");
     let palette = palette
@@ -65,7 +130,54 @@ fn load_pcubes(json: &'static str) -> Pcubes {
     let root: Value = serde_json::from_str(json).expect("embedded pCubes metadata");
     let mut drag_moves: BTreeMap<(usize, usize, bool), String> = BTreeMap::new();
     let mut drag_steps: BTreeMap<(usize, usize, bool), String> = BTreeMap::new();
+    let mut strict_axes: Vec<(V, V)> = Vec::new();
+    let mut strict_turns: Vec<StrictTurn> = Vec::new();
     let mut moves = Vec::new();
+    let vec3 = |value: &Value| -> Option<V> {
+        let a = value.as_array()?;
+        if a.len() != 3 {
+            return None;
+        }
+        Some(V::new(a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?))
+    };
+    if let Some(turns) = root.get("turns").and_then(Value::as_array) {
+        for turn in turns {
+            let Some(normal) = turn.get("axis").and_then(vec3) else {
+                continue;
+            };
+            let normal = normal.normalize();
+            let pivot = turn.get("pivot").and_then(vec3).unwrap_or(V::ZERO);
+            let axis = strict_axes
+                .iter()
+                .position(|&(n, p)| n.distance(normal) < 1e-9 && p.distance(pivot) < 1e-9)
+                .unwrap_or_else(|| {
+                    strict_axes.push((normal, pivot));
+                    strict_axes.len() - 1
+                });
+            let min = turn.get("min").and_then(Value::as_f64).unwrap_or(f64::NEG_INFINITY);
+            let max = turn.get("max").and_then(Value::as_f64).unwrap_or(f64::INFINITY);
+            let names: Vec<(String, f64)> = turn
+                .get("degrees")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(name, angle)| {
+                            Some((name.clone(), angle.as_f64()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            moves.extend(names.iter().map(|(name, _)| name.clone()));
+            if !names.is_empty() {
+                strict_turns.push(StrictTurn {
+                    axis,
+                    min,
+                    max,
+                    names,
+                });
+            }
+        }
+    }
     if let Some(selections) = root.get("selections").and_then(Value::as_object) {
         for (name, selection) in selections {
             moves.push(name.clone());
@@ -97,12 +209,52 @@ fn load_pcubes(json: &'static str) -> Pcubes {
         palette,
         drag_moves,
         drag_steps,
+        strict_axes,
+        strict_turns,
         moves,
+    }
+}
+
+impl Pcubes {
+    fn strict_drag_name(&self, axis: usize, point: V, positive: bool, half: bool) -> Option<String> {
+        let (normal, pivot) = *self.strict_axes.get(axis)?;
+        let distance = (point - pivot).dot(normal);
+        let mut best: Option<(f64, &str)> = None;
+        for turn in self.strict_turns.iter().filter(|t| t.axis == axis) {
+            if distance < turn.min - 1e-6 || distance > turn.max + 1e-6 {
+                continue;
+            }
+            for (name, angle) in &turn.names {
+                let angle = *angle;
+                if angle == 0. || (angle > 0.) != positive {
+                    continue;
+                }
+                let magnitude = angle.abs();
+                let score = if half {
+                    // Prefer a half turn when one exists for this layer.
+                    (magnitude - 180.).abs()
+                } else {
+                    magnitude
+                };
+                if best.is_none_or(|(s, _)| score < s) {
+                    best = Some((score, name));
+                }
+            }
+        }
+        let (_, name) = best?;
+        Some(name.to_string())
     }
 }
 
 impl Board {
     pub fn load(index: usize) -> Self {
+        if index >= BUILTIN_CUBES {
+            let entries = catalog_entries();
+            let entry = entries
+                .get(index - BUILTIN_CUBES)
+                .expect("puzzle catalog index");
+            return Self::Pcubes(load_pcubes(&entry.definition));
+        }
         match index {
             1 => Self::Puppet(
                 cubex_twistylab::puppet(include_str!(
@@ -225,13 +377,21 @@ impl Board {
                 let frame = self.frame();
                 (0..3).map(|i| (i, frame * V::AXES[i], V::ZERO)).collect()
             }
-            Self::Pcubes(p) => p
-                .assembly
-                .layer_axes()
-                .into_iter()
-                .enumerate()
-                .map(|(i, a)| (i, a.normal, a.pivot))
-                .collect(),
+            Self::Pcubes(p) => {
+                let axes = p.assembly.layer_axes();
+                if axes.is_empty() {
+                    p.strict_axes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(normal, pivot))| (i, normal, pivot))
+                        .collect()
+                } else {
+                    axes.into_iter()
+                        .enumerate()
+                        .map(|(i, a)| (i, a.normal, a.pivot))
+                        .collect()
+                }
+            }
         }
     }
 
@@ -267,6 +427,9 @@ impl Board {
             }
             Self::Pcubes(p) => {
                 let axes = p.assembly.layer_axes();
+                if axes.is_empty() {
+                    return p.strict_drag_name(axis, point, positive, half);
+                }
                 let a = axes.get(axis)?;
                 let distance = (point - a.pivot).dot(a.normal);
                 let layer = a.distances.partition_point(|&cut| distance > cut);

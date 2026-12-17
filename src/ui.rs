@@ -6,7 +6,7 @@ use scene::Scene;
 
 const SIDEBAR_COLLAPSED: f32 = 60.;
 const SIDEBAR_EXPANDED: f32 = 216.;
-const PANEL_WIDTH: f32 = 268.;
+const PANEL_WIDTH: f32 = 300.;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -642,7 +642,8 @@ impl Cubex {
             );
         }
 
-        let spec = &CUBES[self.cube.min(CUBES.len() - 1)];
+        let specs = cubes();
+        let spec = &specs[self.cube.min(specs.len() - 1)];
         let status = if self.phase == Phase::Scrambling {
             "打乱中"
         } else if self.session.is_solved() {
@@ -654,7 +655,7 @@ impl Cubex {
             &p,
             pos2(r.left() + 24., r.top() + 24.),
             Align2::LEFT_TOP,
-            spec.name,
+            &spec.name,
             15.,
             pal.ink,
         );
@@ -745,53 +746,44 @@ impl Cubex {
             self.solve_reset();
         }
 
-        let div2 = btn_y + 48. + 40. + 18.;
-        raw.hline(x..=x + w, div2, Stroke::new(1.0_f32, pal.line));
-
-        let selector_h = 194.;
-        let selector_bottom = panel.bottom() - 14.;
-        let selector_top = selector_bottom - selector_h;
-        let selector_div = selector_top - 10.;
-        raw.hline(x..=x + w, selector_div, Stroke::new(1.0_f32, pal.line));
-
-        let region = Rect::from_min_max(pos2(x, div2 + 8.), pos2(x + w, selector_div - 8.));
-        if region.height() > 24. {
-            ui.scope_builder(UiBuilder::new().max_rect(region), |ui| {
-                ScrollArea::vertical()
-                    .id_salt("steps_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(4., 4.);
-                        if disclosure_header(
-                            ui,
-                            &pal,
-                            "打乱步骤",
-                            self.scramble_moves.len(),
-                            self.show_scramble,
-                        ) {
-                            self.show_scramble = !self.show_scramble;
-                        }
-                        if self.show_scramble {
-                            token_flow(ui, &pal, &self.scramble_moves, false);
-                            ui.add_space(4.);
-                        }
-                        if disclosure_header(
-                            ui,
-                            &pal,
-                            "我的步骤",
-                            self.user_moves.len(),
-                            self.show_moves,
-                        ) {
-                            self.show_moves = !self.show_moves;
-                        }
-                        if self.show_moves {
-                            token_flow(ui, &pal, &self.user_moves, true);
-                        }
-                    });
-            });
+        let steps_r = rect(x, btn_y + 96., w, 36.);
+        let steps = button_at(
+            ui,
+            steps_r,
+            ui.make_persistent_id("steps_btn"),
+            "查看步骤",
+            None,
+            BtnKind::Secondary,
+            true,
+            &pal,
+        );
+        if steps.clicked() {
+            self.steps_open = !self.steps_open;
         }
 
+        let div2 = btn_y + 96. + 36. + 16.;
+        raw.hline(x..=x + w, div2, Stroke::new(1.0_f32, pal.line));
+
+        let selector_bottom = panel.bottom() - 14.;
+        let selector_top = div2 + 14.;
+        let q = self.cube_query.trim().to_lowercase();
+        let specs = cubes();
+        let matches: Vec<usize> = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| q.is_empty() || s.keywords.contains(&q))
+            .map(|(i, _)| i)
+            .collect();
+
         label(&raw, pos2(x, selector_top), Align2::LEFT_TOP, "魔方", 12., pal.muted);
+        label(
+            &raw,
+            pos2(x + w, selector_top + 2.),
+            Align2::RIGHT_TOP,
+            format!("{} / {}", matches.len(), specs.len()),
+            12.,
+            pal.muted,
+        );
         let search_r = rect(x, selector_top + 20., w, 34.);
         let search_id = ui.make_persistent_id("cube_search");
         ui.put(
@@ -814,19 +806,6 @@ impl Cubex {
             pos2(x, search_r.bottom() + 6.),
             pos2(x + w, selector_bottom),
         );
-        let q = self.cube_query.trim().to_lowercase();
-        let matches: Vec<usize> = CUBES
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
-                q.is_empty()
-                    || s.name.to_lowercase().contains(&q)
-                    || s.size.to_lowercase().contains(&q)
-                    || s.id.to_lowercase().contains(&q)
-                    || s.keywords.to_lowercase().contains(&q)
-            })
-            .map(|(i, _)| i)
-            .collect();
         if matches.is_empty() {
             label(&raw, list_r.center(), Align2::CENTER_CENTER, "未找到魔方", 12.5, pal.muted);
         } else {
@@ -839,7 +818,7 @@ impl Cubex {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0., 2.);
                         for &idx in &matches {
-                            let spec = &CUBES[idx];
+                            let spec = &specs[idx];
                             let (r, resp) =
                                 ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
                             let painter = ui.painter();
@@ -849,19 +828,21 @@ impl Cubex {
                             } else if resp.hovered() {
                                 painter.rect_filled(r, 4, pal.hover);
                             }
+                            let text_clip = Rect::from_min_max(r.min, pos2(r.right() - 28., r.max.y));
+                            let text_painter = painter.with_clip_rect(text_clip);
                             label(
-                                painter,
+                                &text_painter,
                                 pos2(r.left() + 10., r.center().y - 6.),
                                 Align2::LEFT_CENTER,
-                                spec.name,
+                                &spec.name,
                                 13.5,
                                 if selected { pal.accent } else { pal.ink },
                             );
                             label(
-                                painter,
+                                &text_painter,
                                 pos2(r.left() + 10., r.center().y + 9.),
                                 Align2::LEFT_CENTER,
-                                spec.size,
+                                &spec.size,
                                 11.,
                                 if selected {
                                     with_alpha(pal.accent, 190)
@@ -891,6 +872,44 @@ impl Cubex {
                 self.select_cube(idx);
             }
         }
+    }
+
+    fn steps_window(&mut self, ctx: &Context) {
+        if !self.steps_open {
+            return;
+        }
+        let pal = self.palette();
+        let scramble = self.scramble_moves.clone();
+        let moves = self.user_moves.clone();
+        let mut open = true;
+        Window::new("步骤")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_pos(pos2(480., 100.))
+            .default_size(vec2(300., 360.))
+            .show(ctx, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("steps_window_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(4., 6.);
+                        ui.label(
+                            RichText::new(format!("打乱步骤 · {}", scramble.len()))
+                                .size(13.5)
+                                .color(pal.ink),
+                        );
+                        token_flow(ui, &pal, &scramble, false);
+                        ui.add_space(8.);
+                        ui.label(
+                            RichText::new(format!("我的步骤 · {}", moves.len()))
+                                .size(13.5)
+                                .color(pal.ink),
+                        );
+                        token_flow(ui, &pal, &moves, true);
+                    });
+            });
+        self.steps_open = open;
     }
 
     fn simulator(&mut self, ui: &mut Ui, content: Rect, now: f64) {
@@ -1469,47 +1488,6 @@ fn field_label(ui: &mut Ui, text: &str, pal: &Palette) {
     ui.label(RichText::new(text).size(12.5).color(pal.muted));
 }
 
-fn disclosure_header(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    count: usize,
-    open: bool,
-) -> bool {
-    let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(r, 4, pal.hover);
-    }
-    label(
-        p,
-        pos2(r.left() + 10., r.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        13.5,
-        pal.ink,
-    );
-    p.text(
-        pos2(r.right() - 28., r.center().y),
-        Align2::RIGHT_CENTER,
-        count.to_string(),
-        FontId::proportional(12.5),
-        pal.muted,
-    );
-    icons::draw(
-        p,
-        if open { Icon::ChevronUp } else { Icon::ChevronDown },
-        pos2(r.right() - 12., r.center().y),
-        14.,
-        pal.muted,
-    );
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp.clicked()
-}
-
 fn token_flow(ui: &mut Ui, pal: &Palette, moves: &[String], highlight_last: bool) {
     if moves.is_empty() {
         ui.add_space(2.);
@@ -1620,9 +1598,13 @@ impl eframe::App for Cubex {
                     Page::Simulator => self.simulator(ui, content, now),
                     Page::Agent => self.placeholder_page(ui, content, "Agent 模式"),
                     Page::Race => self.placeholder_page(ui, content, "多 Agent 竞速"),
-                    Page::Settings => self.settings_page(ui, content),
+                                                Page::Settings => self.settings_page(ui, content),
                 }
             });
+
+        if self.page == Page::Simulator {
+            self.steps_window(ctx);
+        }
 
         if self.phase == Phase::Playing
             || self.phase == Phase::Scrambling

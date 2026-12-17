@@ -201,22 +201,51 @@ def validate_mesh(vs, fs):
         raise Unsupported("open or non-manifold mesh")
 
 
-def part(env, node, color):
+def inline(nodes, env, macros, depth=0):
+    """Expand ExecMacro and Script nodes inside a Part's Vertices or Faces."""
+    if depth > 32:
+        raise Unsupported("nested part macro limit exceeded")
+    for node in nodes:
+        env.consume()
+        if node.tag == "Macro":
+            if set(node.attrib) != {"Name"}:
+                raise Unsupported("invalid part macro")
+            macros[node.get("Name").strip().lower()] = node
+        elif node.tag == "ExecMacro":
+            names = node.get("MacroName", "").lower().split()
+            if not names or len(node) or any(name not in macros for name in names):
+                raise Unsupported("unknown part macro")
+            repeat = integer(env.scalar(node.get("Repeat", "1")))
+            bind_arguments(node, env, ("Repeat", "MacroName"))
+            for _ in range(repeat):
+                for name in names:
+                    env.consume()
+                    yield from inline(macros[name], env, macros, depth+1)
+        elif node.tag == "Script":
+            check(node)
+            env.script(node.text or "")
+        else:
+            yield node
+
+
+def part(env, node, color, macros=None):
+    if macros is None:
+        macros = {}
     check(node, children="Vertices Faces")
     if not node.findall("Vertices") or len(node.findall("Faces")) != 1:
         raise Unsupported("missing vertices or faces")
     vs, fs, stickers = [], [], []
     for block in node.findall("Vertices"):
-        check(block, "Vectors", "Add")
+        check(block, "Vectors", "Add ExecMacro Script Macro")
         if "Vectors" in block.attrib:
             vs.extend(vectors(env, block.get("Vectors")))
-        for item in block:
+        for item in inline(block, env, macros):
             check(item, "Vector")
             vs.append(vector(env, item.get("Vector", "")))
     faces = node.find("Faces")
-    check(faces, children="Face")
+    check(faces, children="Face ExecMacro Script Macro")
     hidden = []
-    for face in faces:
+    for face in inline(faces, env, macros):
         check(face, "Color VertexIndexes InvisibleEdges")
         mask = integer(env.scalar(face.get("InvisibleEdges", "0")))
         hidden.append(mask)
@@ -460,6 +489,7 @@ def translate(root, figures, puzzle_dir=None):
     added = False
     dynamic = False
     saved = False
+    macros = {}
     for section in root:
         if section.tag == "Script":
             check(section)
@@ -469,7 +499,7 @@ def translate(root, figures, puzzle_dir=None):
         elif section.tag == "Figure":
             if section.attrib:
                 raise Unsupported("custom Figure attributes")
-            for node in expand(section, env, figures, {}, puzzle_dir=puzzle_dir):
+            for node in expand(section, env, figures, macros, puzzle_dir=puzzle_dir):
                 if node.tag == "SaveSolvedState":
                     check(node)
                     if solved != "color_pattern" or not added:
@@ -492,8 +522,11 @@ def translate(root, figures, puzzle_dir=None):
                 if saved and node.tag != "RemoveGrayParts" and not rigid:
                     raise Unsupported("geometry after SaveSolvedState")
                 if node.tag in ("Part", "Cylinder", "Circle"):
-                    build = part if node.tag == "Part" else round_part
-                    ops.append({"add": build(env, node, color)})
+                    if node.tag == "Part":
+                        shape = part(env, node, color, macros)
+                    else:
+                        shape = round_part(env, node, color)
+                    ops.append({"add": shape})
                     added = True
                 elif node.tag == "SplitByAxes":
                     check(node)

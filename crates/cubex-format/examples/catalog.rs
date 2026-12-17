@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut count = 0;
         let mut reversed = 0;
         let mut invalid = 0;
+        let mut unplayable = 0;
         let mut left_goal = 0;
         let mut multi_step = 0;
         'models: for entry in catalog.puzzles {
@@ -145,12 +146,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else {
-                invalid += 1;
+                unplayable += 1;
                 eprintln!("no verified opening: {}", entry.source);
             }
         }
         println!(
-            "{count} models loaded, {reversed} round trips, {left_goal} openings left the solved state, {multi_step} additional paths verified"
+            "{count} models loaded, {reversed} round trips, {unplayable} unplayable, {left_goal} openings left the solved state, {multi_step} additional paths verified"
         );
         if invalid > 0 {
             return Err(format!("{invalid} invalid models").into());
