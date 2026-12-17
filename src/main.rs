@@ -160,34 +160,70 @@ pub struct AiDraft {
     pub focus_url: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AppearanceSettings {
+    #[serde(default = "default_cut_lines")]
+    pub cut_lines: f32,
+}
+
+fn default_cut_lines() -> f32 {
+    0.5
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            cut_lines: default_cut_lines(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Appearance,
+}
+
 pub struct SettingsState {
+    pub tab: SettingsTab,
+    pub appearance: AppearanceSettings,
     pub ai_configs: Vec<AiConfig>,
     pub next_id: u64,
     pub draft: Option<AiDraft>,
     pub notice: Option<String>,
+    pub appearance_notice: Option<String>,
     pub metadata_notice: Option<String>,
 }
 
-fn config_path() -> PathBuf {
+fn config_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME")
         && !dir.is_empty()
     {
-        return PathBuf::from(dir).join("cubex").join("ai.json");
+        return Some(PathBuf::from(dir).join("cubex"));
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("cubex")
-            .join("ai.json");
+        return Some(PathBuf::from(home).join(".config").join("cubex"));
     }
     if let Ok(app) = std::env::var("APPDATA")
         && !app.is_empty()
     {
-        return PathBuf::from(app).join("cubex").join("ai.json");
+        return Some(PathBuf::from(app).join("cubex"));
     }
-    PathBuf::from("cubex-ai.json")
+    None
+}
+
+fn config_path() -> PathBuf {
+    config_dir()
+        .map(|dir| dir.join("ai.json"))
+        .unwrap_or_else(|| PathBuf::from("cubex-ai.json"))
+}
+
+fn appearance_path() -> PathBuf {
+    config_dir()
+        .map(|dir| dir.join("appearance.json"))
+        .unwrap_or_else(|| PathBuf::from("cubex-appearance.json"))
 }
 
 fn load_ai_configs() -> Result<Vec<AiConfig>, String> {
@@ -200,13 +236,29 @@ fn load_ai_configs() -> Result<Vec<AiConfig>, String> {
 }
 
 fn save_ai_configs(configs: &[AiConfig]) -> Result<(), String> {
-    let path = config_path();
+    save_json(&config_path(), configs)
+}
+
+fn load_appearance() -> Result<AppearanceSettings, String> {
+    let path = appearance_path();
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppearanceSettings::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn save_appearance(settings: &AppearanceSettings) -> Result<(), String> {
+    save_json(&appearance_path(), settings)
+}
+
+fn save_json<T: Serialize + ?Sized>(path: &PathBuf, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(configs).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     fs::write(path, json).map_err(|e| e.to_string())
 }
 
@@ -214,11 +266,16 @@ impl SettingsState {
     fn load() -> Self {
         let ai_configs = load_ai_configs().unwrap_or_default();
         let next_id = ai_configs.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let mut appearance = load_appearance().unwrap_or_default();
+        appearance.cut_lines = appearance.cut_lines.clamp(0., 1.);
         Self {
+            tab: SettingsTab::General,
+            appearance,
             ai_configs,
             next_id,
             draft: None,
             notice: None,
+            appearance_notice: None,
             metadata_notice: None,
         }
     }
@@ -410,6 +467,10 @@ impl Cubex {
 
     fn persist_ai(&mut self) {
         self.settings.notice = save_ai_configs(&self.settings.ai_configs).err();
+    }
+
+    fn persist_appearance(&mut self) {
+        self.settings.appearance_notice = save_appearance(&self.settings.appearance).err();
     }
 }
 

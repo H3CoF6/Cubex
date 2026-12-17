@@ -159,6 +159,17 @@ fn draw_order(faces: &[Projected], view: V) -> Vec<usize> {
     order
 }
 
+#[derive(Clone, Copy)]
+pub struct RenderStyle {
+    /// How prominent puzzle cut lines are: 0 is a hairline, 1 is thick.
+    pub cut_lines: f32,
+}
+impl Default for RenderStyle {
+    fn default() -> Self {
+        Self { cut_lines: 0.5 }
+    }
+}
+
 struct Polygon {
     points: Vec<Pos2>,
     color: Color,
@@ -187,7 +198,7 @@ fn rounded(points: &[Pos2], scale: f32, r: f32) -> Vec<Pos2> {
 }
 // On a parallelogram, inset only the outlined sides. Let adjacent
 // tiles overlap slightly across hidden edges to cover antialiasing.
-fn joined_tile(points: &[Pos2], hidden: &[usize]) -> Vec<Pos2> {
+fn joined_tile(points: &[Pos2], hidden: &[usize], border: f32) -> Vec<Pos2> {
     let mut path = Vec::new();
     for (i, &corner) in points.iter().enumerate() {
         let prev = (i + 3) % 4;
@@ -198,7 +209,7 @@ fn joined_tile(points: &[Pos2], hidden: &[usize]) -> Vec<Pos2> {
             if hidden.contains(&edge) {
                 -(length / area).min(0.08)
             } else {
-                0.0395
+                border / 2.
             }
         };
         let p = corner + u * inset(prev, v.length()) + v * inset(i, u.length());
@@ -255,6 +266,29 @@ impl Scene {
         preview: Option<&(Path, f64)>,
         palette: &[Color],
     ) -> Self {
+        Self::new_with_style(
+            parts,
+            cam,
+            origin,
+            scale,
+            preview,
+            palette,
+            RenderStyle::default(),
+        )
+    }
+
+    pub fn new_with_style(
+        parts: &[Surface],
+        cam: Camera,
+        origin: Pos2,
+        scale: f32,
+        preview: Option<&(Path, f64)>,
+        palette: &[Color],
+        style: RenderStyle,
+    ) -> Self {
+        let cut = style.cut_lines.clamp(0., 1.);
+        let sticker_scale = 0.975 - 0.108 * cut;
+        let border = 1. - sticker_scale;
         let mut projected = vec![];
         for surface in parts {
             let (rot, pivot) = match preview {
@@ -317,7 +351,7 @@ impl Scene {
                         hit: Some(face.hit),
                     });
                     faces.push(Polygon {
-                        points: joined_tile(pts, &face.hidden_edges),
+                        points: joined_tile(pts, &face.hidden_edges, border),
                         color: tint(color, brightness),
                         hit: None,
                     });
@@ -334,7 +368,7 @@ impl Scene {
                         if !face.hidden_edges.contains(&i) {
                             let b = pts[(i + 1) % pts.len()];
                             faces.push(Polygon {
-                                points: vec![a, b, b.lerp(center, 0.079), a.lerp(center, 0.079)],
+                                points: vec![a, b, b.lerp(center, border), a.lerp(center, border)],
                                 color: plastic,
                                 hit: None,
                             });
@@ -350,7 +384,7 @@ impl Scene {
             });
             if let Some(&color) = sticker {
                 faces.push(Polygon {
-                    points: rounded(&face.screen, 0.921, 0.129),
+                    points: rounded(&face.screen, sticker_scale, 0.129),
                     color: tint(color, brightness),
                     hit: None,
                 });
@@ -445,6 +479,39 @@ mod tests {
         let image = Pixmap::decode_png(&scene.png(200).unwrap()).unwrap();
         assert_eq!(image.pixel(100, 21), image.pixel(100, 100));
         assert_ne!(image.pixel(21, 100), image.pixel(100, 100));
+    }
+
+    #[test]
+    fn cut_line_style_changes_sticker_border() {
+        let cube = crate::Board::load(0).observe();
+        let cam = Camera::default();
+        let origin = pos2(160., 160.);
+        let scale = 50.;
+        let probe = cube
+            .iter()
+            .flat_map(|surface| surface.solid.0.iter())
+            .find_map(|face| {
+                if face.sticker.is_none()
+                    || face.vertices.len() != 4
+                    || (cam.q * face.normal).z < 0.3
+                {
+                    return None;
+                }
+                let center = face.vertices.iter().sum::<V>() / face.vertices.len() as f64;
+                let edge = (face.vertices[0] + face.vertices[1]) / 2.;
+                let point = edge.lerp(center, 0.04);
+                Some(origin + cam.vector(point) * scale)
+            })
+            .unwrap();
+        let style = |cut_lines| RenderStyle { cut_lines };
+        let thin = Scene::new_with_style(&cube, cam, origin, scale, None, &PALETTE, style(0.));
+        let thick = Scene::new_with_style(&cube, cam, origin, scale, None, &PALETTE, style(1.));
+        let thin = Pixmap::decode_png(&thin.png(320).unwrap()).unwrap();
+        let thick = Pixmap::decode_png(&thick.png(320).unwrap()).unwrap();
+        assert_ne!(
+            thin.pixel(probe.x as u32, probe.y as u32),
+            thick.pixel(probe.x as u32, probe.y as u32)
+        );
     }
 
     #[test]

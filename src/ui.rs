@@ -511,7 +511,10 @@ impl Cubex {
                 self.cam.zoom = self.cam.zoom.clamp(0.55, 1.5);
             }
         }
-        let scale = r.width().min(r.height()) * 0.94 / 5.94 * self.cam.zoom;
+        let scale = r.width().min(r.height()) * 0.72 / 5.94 * self.cam.zoom;
+        let style = scene::RenderStyle {
+            cut_lines: self.settings.appearance.cut_lines,
+        };
 
         let custom_palette = self
             .session
@@ -533,7 +536,8 @@ impl Cubex {
                 && self.phase != Phase::Scrambling
             {
                 let hit = if ptr.primary_down() {
-                    Scene::new(&parts, self.cam, center, unit, None, palette).pick(pos)
+                    Scene::new_with_style(&parts, self.cam, center, unit, None, palette, style)
+                        .pick(pos)
                 } else {
                     None
                 };
@@ -598,13 +602,14 @@ impl Cubex {
             ));
         }
         let selected = self.drag.as_ref().and_then(|d| d.hit).map(|h| h.part);
-        Scene::new(
+        Scene::new_with_style(
             &parts,
             self.cam,
             center,
             unit,
             self.preview.as_ref(),
             palette,
+            style,
         )
         .draw(&p, selected);
         if matches!(self.session.puzzle(), Board::Puppet(_)) {
@@ -916,6 +921,11 @@ impl Cubex {
         let configs = self.settings.ai_configs.clone();
         let metadata_note = self.settings.metadata_notice.clone();
         let save_note = self.settings.notice.clone();
+        let appearance_note = self.settings.appearance_notice.clone();
+        let mut next_tab = self.settings.tab;
+        let mut cut_lines = self.settings.appearance.cut_lines;
+        let mut cut_changed = false;
+        let mut reset_appearance = false;
         let mut metadata_clicked = false;
         let mut add_clicked = false;
         let mut edit_id: Option<u64> = None;
@@ -937,8 +947,36 @@ impl Cubex {
                             ui.set_width((full_w - side * 2.).min(720.));
                             ui.spacing_mut().item_spacing = vec2(8., 8.);
                             ui.label(RichText::new("设置").size(24.).color(pal.ink));
+                            ui.add_space(6.);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                for (tab, name) in [
+                                    (SettingsTab::General, "常规"),
+                                    (SettingsTab::Appearance, "外观"),
+                                ] {
+                                    let selected = next_tab == tab;
+                                    if custom_button(
+                                        ui,
+                                        vec2(92., 32.),
+                                        name,
+                                        None,
+                                        if selected {
+                                            BtnKind::Primary
+                                        } else {
+                                            BtnKind::Secondary
+                                        },
+                                        true,
+                                        &pal,
+                                    )
+                                    .clicked()
+                                    {
+                                        next_tab = tab;
+                                    }
+                                }
+                            });
                             ui.add_space(10.);
 
+                            if next_tab == SettingsTab::General {
                             ui.label(RichText::new("魔方元数据").size(15.).color(pal.ink));
                             Frame::NONE
                                 .fill(pal.surface)
@@ -1248,6 +1286,98 @@ impl Cubex {
                                         .color(pal.accent),
                                 );
                             }
+                            } else {
+                                ui.label(RichText::new("魔方外观").size(15.).color(pal.ink));
+                                Frame::NONE
+                                    .fill(pal.surface)
+                                    .stroke(Stroke::new(1.0_f32, pal.line))
+                                    .corner_radius(4)
+                                    .inner_margin(Margin::symmetric(18, 16))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("切割线深浅")
+                                                    .size(14.)
+                                                    .color(pal.ink),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{}%",
+                                                            (cut_lines.clamp(0., 1.) * 100.)
+                                                                .round()
+                                                                as i32
+                                                        ))
+                                                        .size(12.5)
+                                                        .color(pal.muted),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.label(
+                                            RichText::new("调整魔方贴纸之间切割线的明显程度")
+                                                .size(12.5)
+                                                .color(pal.muted),
+                                        );
+                                        ui.add_space(4.);
+                                        ui.spacing_mut().slider_width =
+                                            (ui.available_width() - 8.).max(80.);
+                                        let slider = ui.add(
+                                            Slider::new(&mut cut_lines, 0.0..=1.0)
+                                                .show_value(false)
+                                                .trailing_fill(true),
+                                        );
+                                        if slider.changed() {
+                                            cut_changed = true;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("不明显")
+                                                    .size(11.5)
+                                                    .color(pal.muted),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("明显")
+                                                            .size(11.5)
+                                                            .color(pal.muted),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.);
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if custom_button(
+                                                    ui,
+                                                    vec2(96., 30.),
+                                                    "恢复默认",
+                                                    None,
+                                                    BtnKind::Secondary,
+                                                    true,
+                                                    &pal,
+                                                )
+                                                .clicked()
+                                                {
+                                                    reset_appearance = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                if let Some(msg) = &appearance_note {
+                                    ui.label(
+                                        RichText::new(format!("保存失败：{msg}"))
+                                            .size(12.5)
+                                            .color(pal.accent),
+                                    );
+                                }
+                            }
                             ui.add_space(24.);
                         });
                     });
@@ -1255,6 +1385,15 @@ impl Cubex {
                 });
         });
 
+        self.settings.tab = next_tab;
+        if reset_appearance {
+            cut_lines = default_cut_lines();
+            cut_changed = true;
+        }
+        self.settings.appearance.cut_lines = cut_lines.clamp(0., 1.);
+        if cut_changed {
+            self.persist_appearance();
+        }
         if metadata_clicked {
             self.settings.metadata_notice = Some("导入功能尚未接入".into());
         }
