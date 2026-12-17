@@ -879,8 +879,8 @@ impl Cubex {
             return;
         }
         let pal = self.palette();
-        let scramble = self.scramble_moves.clone();
-        let moves = self.user_moves.clone();
+        let scramble = &self.scramble_moves;
+        let moves = &self.user_moves;
         let mut open = true;
         Window::new("步骤")
             .open(&mut open)
@@ -899,14 +899,14 @@ impl Cubex {
                                 .size(13.5)
                                 .color(pal.ink),
                         );
-                        token_flow(ui, &pal, &scramble, false);
+                        token_flow(ui, &pal, scramble, false);
                         ui.add_space(8.);
                         ui.label(
                             RichText::new(format!("我的步骤 · {}", moves.len()))
                                 .size(13.5)
                                 .color(pal.ink),
                         );
-                        token_flow(ui, &pal, &moves, true);
+                        token_flow(ui, &pal, moves, true);
                     });
             });
         self.steps_open = open;

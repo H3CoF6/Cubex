@@ -86,12 +86,22 @@ fn scramble_and_switch() {
         app.scramble();
         let expected = (app.session.puzzle().part_count() * 3 / 4).max(20) * 3;
         app.tick(10.);
-        app.tick(11.);
+        let start = std::time::Instant::now();
+        while app.scramble_moves.len() < expected / 2 {
+            app.tick(11.);
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::yield_now();
+        }
         assert_eq!(app.scramble_moves.len(), expected / 2);
         assert!(app.preview.is_some());
         app.tick(11.999);
         assert!(app.phase == Phase::Scrambling && app.started_at.is_none());
-        app.tick(12.);
+        while app.phase == Phase::Scrambling {
+            app.tick(12.);
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.session.events().len(), expected);
         assert_eq!(app.started_at, Some(12.));
         assert!(app.preview.is_none());
         assert_eq!(app.scramble_moves.len(), expected);
@@ -426,4 +436,37 @@ fn wide_turn_scramble_and_classic_edge_drag() {
         let name = cube.drag_name(0, V::X * x, true, false).unwrap();
         assert!(cube.plan(&name).is_ok());
     }
+}
+
+#[test]
+#[ignore = "manual timing of UI work at simulated 60 Hz"]
+fn large_scramble_timing() {
+    let index = board::catalog_entries()
+        .iter()
+        .position(|e| e.source.ends_with("Chimera Super Giant 2x2+10x10.xml"))
+        .unwrap();
+    let mut app = Cubex::default();
+    app.select_cube(board::BUILTIN_CUBES + index);
+    fastrand::seed(42);
+    let clock = std::time::Instant::now();
+    app.scramble();
+    let click = clock.elapsed();
+    let mut worst = std::time::Duration::ZERO;
+    let mut cost = std::time::Duration::ZERO;
+    let mut frame = 0;
+    while app.phase == Phase::Scrambling {
+        let start = std::time::Instant::now();
+        app.tick(frame as f64 / 60.);
+        let elapsed = start.elapsed();
+        worst = worst.max(elapsed);
+        cost += elapsed;
+        frame += 1;
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        assert!(frame < 1800);
+    }
+    eprintln!(
+        "turns {} click {click:?} worst {worst:?} total tick {cost:?} frames {frame}",
+        app.scramble_moves.len()
+    );
+    assert!(!app.session.is_solved());
 }

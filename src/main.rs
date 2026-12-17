@@ -305,7 +305,8 @@ pub struct Cubex {
     pub blocked: Option<(String, Block)>,
     pub animation: Option<Animation>,
     pub queue: VecDeque<String>,
-    scramble_started: Option<f64>,
+    initial: Board,
+    scramble_job: Option<Scramble>,
     pub scramble_moves: Vec<String>,
     pub user_moves: Vec<String>,
     pub phase: Phase,
@@ -318,20 +319,22 @@ pub struct Cubex {
 
 impl Default for Cubex {
     fn default() -> Self {
+        let initial = Board::load(0);
         Self {
             page: Page::Simulator,
             dark: false,
             sidebar_open: true,
             sidebar_t: 1.,
             cube: 0,
-            session: Session::new(Board::load(0)),
+            session: Session::new(initial.clone()),
+            initial,
             blocked: None,
             cam: Camera::default(),
             drag: None,
             preview: None,
             animation: None,
             queue: VecDeque::new(),
-            scramble_started: None,
+            scramble_job: None,
             scramble_moves: vec![],
             user_moves: vec![],
             phase: Phase::Idle,
@@ -346,41 +349,104 @@ impl Default for Cubex {
 
 mod audit;
 
-fn scramble_path(mut state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board, Vec<String>) {
-    let mut steps = Vec::new();
-    let mut options: Vec<_> = state
-        .scramble_options()
-        .into_iter()
-        .map(|name| (state.scramble_axis(&name), name))
-        .collect();
-    let mut previous = None;
+struct Scramble {
+    started: Option<f64>,
+    frames: std::sync::mpsc::Receiver<(Session<Board>, Option<Path>)>,
+    frame_count: usize,
+    next_frame: usize,
+}
 
-    for _ in 0..turns {
-        rng.shuffle(&mut options);
-        // Prefer a new axis, but allow constrained puzzles to stay on one.
-        options.sort_by_key(|(axis, _)| *axis == previous);
-        let Some((axis, name, next)) = options.iter().find_map(|(axis, name)| {
-            let next = state.attempt(name)?;
-            (!next.is_solved()).then_some((*axis, name, next))
-        }) else {
-            break;
-        };
-        previous = axis;
-        state = next;
-        steps.push(name.clone());
+struct Scrambler {
+    options: Vec<(Option<usize>, String)>,
+    previous: Option<usize>,
+}
+
+impl Scrambler {
+    fn new(board: &Board) -> Self {
+        let options = board
+            .scramble_options()
+            .into_iter()
+            .map(|name| (board.scramble_axis(&name), name))
+            .collect();
+        Self {
+            options,
+            previous: None,
+        }
     }
-    (state, steps)
+
+    fn step(&mut self, session: &mut Session<Board>, rng: &mut fastrand::Rng) -> bool {
+        rng.shuffle(&mut self.options);
+        // Prefer a new axis, but allow constrained puzzles to stay on one.
+        for repeat in [false, true] {
+            for (axis, name) in &self.options {
+                if (*axis == self.previous) == repeat && session.try_scramble_step(name) {
+                    self.previous = *axis;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn scramble_path(state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board, Vec<String>) {
+    let mut generator = Scrambler::new(&state);
+    let mut session = Session::new(state);
+    for _ in 0..turns {
+        if !generator.step(&mut session, rng) {
+            break;
+        }
+    }
+    let steps = session.events().iter().map(|e| e.action.clone()).collect();
+    (session.puzzle().clone(), steps)
+}
+
+impl Scramble {
+    fn start(board: Board) -> Self {
+        let turns = (board.part_count() * 3 / 4).max(20) * 3;
+        let frame_count = turns.min(120);
+        // Bound queued snapshots. Resetting drops the receiver and stops the producer.
+        let (tx, frames) = std::sync::mpsc::sync_channel(4);
+        let mut rng = fastrand::Rng::new();
+        std::thread::spawn(move || {
+            let mut generator = Scrambler::new(&board);
+            let mut session = Session::new(board);
+            let mut frame = 0;
+            for step in 0..turns {
+                // Only retain the poses needed for the two-second animation.
+                let snapshot = (step == frame * turns / frame_count).then(|| session.clone());
+                if !generator.step(&mut session, &mut rng) {
+                    break;
+                }
+                if let Some(snapshot) = snapshot {
+                    let name = &session.events()[step].action;
+                    let path = snapshot.puzzle().plan(name).expect("accepted scramble step");
+                    if tx.send((snapshot, Some(path))).is_err() {
+                        return;
+                    }
+                    frame += 1;
+                }
+            }
+            let _ = tx.send((session, None));
+        });
+        Self {
+            started: None,
+            frames,
+            frame_count,
+            next_frame: 0,
+        }
+    }
 }
 
 impl Cubex {
     fn reset_cube(&mut self) {
-        self.session = Session::new(Board::load(self.cube));
+        self.session = Session::new(self.initial.clone());
         self.blocked = None;
         self.drag = None;
         self.preview = None;
         self.animation = None;
         self.queue.clear();
-        self.scramble_started = None;
+        self.scramble_job = None;
         self.scramble_moves.clear();
         self.user_moves.clear();
         self.phase = Phase::Idle;
@@ -390,36 +456,48 @@ impl Cubex {
 
     fn scramble(&mut self) {
         self.reset_cube();
-        let state = self.session.puzzle().clone();
-        let turns = (state.part_count() * 3 / 4).max(20) * 3;
-        let (_, steps) = scramble_path(state, turns, &mut fastrand::Rng::new());
-        self.queue = steps.into();
-        if !self.queue.is_empty() {
-            self.phase = Phase::Scrambling;
-        }
+        self.scramble_job = Some(Scramble::start(self.initial.clone()));
+        self.phase = Phase::Scrambling;
     }
 
     fn tick_scramble(&mut self, now: f64) {
-        let start = *self.scramble_started.get_or_insert(now);
-        let total = self.scramble_moves.len() + self.queue.len();
-        let progress = ((now - start) / SCRAMBLE_SECONDS).clamp(0., 1.) * total as f64;
-
-        // Apply every elapsed move, even when several fit between frames.
-        while self.scramble_moves.len() < progress.floor() as usize {
-            let name = self.queue.pop_front().unwrap();
-            self.session.play(name.clone());
-            self.scramble_moves.push(name);
+        use std::sync::mpsc::TryRecvError;
+        let job = self.scramble_job.as_mut().unwrap();
+        let start = *job.started.get_or_insert(now);
+        let progress = ((now - start) / SCRAMBLE_SECONDS).clamp(0., 1.) * job.frame_count as f64;
+        // Cap catch-up work after a slow render or a suspended window.
+        for _ in 0..4 {
+            if job.next_frame > progress as usize {
+                break;
+            }
+            match job.frames.try_recv() {
+                Ok((session, path)) => {
+                    self.scramble_moves.extend(
+                        session.events()[self.scramble_moves.len()..]
+                            .iter()
+                            .map(|e| e.action.clone()),
+                    );
+                    self.session = session;
+                    let Some(path) = path else {
+                        self.scramble_job = None;
+                        self.preview = None;
+                        if self.scramble_moves.is_empty() {
+                            self.phase = Phase::Idle;
+                        } else {
+                            self.phase = Phase::Playing;
+                            self.started_at = Some(now);
+                        }
+                        return;
+                    };
+                    self.preview = Some((path, 0.));
+                    job.next_frame += 1;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => return self.reset_cube(),
+            }
         }
-        if let Some(name) = self.queue.front() {
-            self.preview = self.session.puzzle().plan(name).ok().map(|path| {
-                let angle = path.angle * progress.fract();
-                (path, angle)
-            });
-        } else {
-            self.preview = None;
-            self.scramble_started = None;
-            self.phase = Phase::Playing;
-            self.started_at = Some(now);
+        if let Some((path, angle)) = &mut self.preview {
+            *angle = path.angle * progress.fract();
         }
     }
 
@@ -429,6 +507,7 @@ impl Cubex {
 
     fn select_cube(&mut self, index: usize) {
         self.cube = index.min(cubes().len() - 1);
+        self.initial = Board::load(self.cube);
         self.reset_cube();
         self.cube_query.clear();
     }

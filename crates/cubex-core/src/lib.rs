@@ -31,6 +31,7 @@ pub struct Event<A> {
     pub solved: bool,
 }
 
+#[derive(Clone)]
 pub struct Session<P: Puzzle> {
     puzzle: P,
     events: Vec<Event<P::Action>>,
@@ -58,6 +59,26 @@ impl<P: Puzzle> Session<P> {
 
     pub fn events(&self) -> &[Event<P::Action>] {
         &self.events
+    }
+
+    /// Commit a scramble step only if it is legal and leaves the puzzle unsolved.
+    pub fn try_scramble_step(&mut self, action: &P::Action) -> bool
+    where
+        P::Action: Clone,
+    {
+        let Some(next) = self.puzzle.attempt(action) else {
+            return false;
+        };
+        if next.is_solved() {
+            return false;
+        }
+        self.puzzle = next;
+        self.events.push(Event {
+            action: action.clone(),
+            outcome: Outcome::Applied,
+            solved: false,
+        });
+        true
     }
 
     pub fn play(&mut self, action: P::Action) -> &Event<P::Action> {

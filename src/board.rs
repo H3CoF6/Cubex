@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub const BUILTIN_CUBES: usize = 13;
 
@@ -34,7 +34,11 @@ struct StrictTurn {
 #[derive(Clone)]
 pub struct Pcubes {
     pub assembly: Assembly,
-    pub palette: Vec<[u8; 3]>,
+    controls: Arc<Controls>,
+}
+
+struct Controls {
+    palette: Vec<[u8; 3]>,
     drag_moves: BTreeMap<(usize, usize, bool), String>,
     drag_steps: BTreeMap<(usize, usize, bool), String>,
     strict_axes: Vec<(V, V)>,
@@ -222,12 +226,14 @@ fn load_pcubes(json: &str) -> Pcubes {
     }
     Pcubes {
         assembly,
-        palette,
-        drag_moves,
-        drag_steps,
-        strict_axes,
-        strict_turns,
-        moves,
+        controls: Arc::new(Controls {
+            palette,
+            drag_moves,
+            drag_steps,
+            strict_axes,
+            strict_turns,
+            moves,
+        }),
     }
 }
 
@@ -239,10 +245,10 @@ impl Pcubes {
         positive: bool,
         half: bool,
     ) -> Option<String> {
-        let (normal, pivot) = *self.strict_axes.get(axis)?;
+        let (normal, pivot) = *self.controls.strict_axes.get(axis)?;
         let distance = (point - pivot).dot(normal);
         let mut best: Option<(f64, &str)> = None;
-        for turn in self.strict_turns.iter().filter(|t| t.axis == axis) {
+        for turn in self.controls.strict_turns.iter().filter(|t| t.axis == axis) {
             if distance < turn.min - 1e-6 || distance > turn.max + 1e-6 {
                 continue;
             }
@@ -309,7 +315,7 @@ impl Board {
         match self {
             Self::Classic(_) | Self::Puppet(_) => None,
             Self::Wall(_) | Self::Bagua(_) => Some(PCUBES_PALETTE.to_vec()),
-            Self::Pcubes(p) => Some(p.palette.clone()),
+            Self::Pcubes(p) => Some(p.controls.palette.clone()),
         }
     }
 
@@ -402,7 +408,8 @@ impl Board {
             Self::Pcubes(p) => {
                 let axes = p.assembly.layer_axes();
                 if axes.is_empty() {
-                    p.strict_axes
+                    p.controls
+                        .strict_axes
                         .iter()
                         .enumerate()
                         .map(|(i, &(normal, pivot))| (i, normal, pivot))
@@ -456,10 +463,14 @@ impl Board {
                 let distance = (point - a.pivot).dot(a.normal);
                 let layer = a.distances.partition_point(|&cut| distance > cut);
                 let key = (axis, layer, positive);
-                let map = if half { &p.drag_steps } else { &p.drag_moves };
+                let map = if half {
+                    &p.controls.drag_steps
+                } else {
+                    &p.controls.drag_moves
+                };
                 map.get(&key)
-                    .or_else(|| p.drag_steps.get(&key))
-                    .or_else(|| p.drag_moves.get(&key))
+                    .or_else(|| p.controls.drag_steps.get(&key))
+                    .or_else(|| p.controls.drag_moves.get(&key))
                     .cloned()
             }
         }
@@ -475,8 +486,9 @@ impl Board {
 
     pub fn scramble_axis(&self, name: &str) -> Option<usize> {
         if let Self::Pcubes(p) = self {
-            if !p.strict_turns.is_empty() {
+            if !p.controls.strict_turns.is_empty() {
                 return p
+                    .controls
                     .strict_turns
                     .iter()
                     .find(|t| t.names.iter().any(|(n, _)| n == name))
@@ -503,7 +515,7 @@ impl Board {
                     .flat_map(|a| (0..count).map(move |l| format!("A{a}L{l}")))
                     .collect()
             }
-            Self::Pcubes(p) => return p.moves.clone(),
+            Self::Pcubes(p) => return p.controls.moves.clone(),
         };
         names.extend_from_within(..);
         let mid = names.len() / 2;
@@ -586,11 +598,10 @@ impl Puzzle for Board {
             Self::Puppet(a) => a.attempt(name).map(Self::Puppet),
             Self::Bagua(a) => a.attempt(name).map(Self::Bagua),
             Self::Wall(a) => a.attempt(name).map(Self::Wall),
-            Self::Pcubes(p) => {
-                let mut next = p.clone();
-                next.assembly = p.assembly.attempt(name)?;
-                Some(Self::Pcubes(next))
-            }
+            Self::Pcubes(p) => Some(Self::Pcubes(Pcubes {
+                assembly: p.assembly.attempt(name)?,
+                controls: p.controls.clone(),
+            })),
         }
     }
 }

@@ -22,6 +22,9 @@ resolver = "3"
 [profile.dev]
 debug = 0
 
+[profile.dev.package.cubex-core]
+opt-level = 2
+
 [profile.dev.package.tiny-skia]
 opt-level = 3
 
