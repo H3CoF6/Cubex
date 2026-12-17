@@ -88,6 +88,9 @@ pub struct CatalogEntry {
 pub fn catalog_entries() -> &'static [CatalogEntry] {
     static CATALOG: OnceLock<Vec<CatalogEntry>> = OnceLock::new();
     CATALOG.get_or_init(|| {
+        let zh: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../assets/pcubes_zh.json"))
+                .expect("Chinese puzzle names");
         let bytes = include_bytes!("../assets/pcubes_catalog.json.gz");
         let mut text = String::new();
         GzDecoder::new(&bytes[..])
@@ -101,16 +104,25 @@ pub fn catalog_entries() -> &'static [CatalogEntry] {
         metas
             .into_iter()
             .zip(definitions)
-            .map(|(meta, definition)| CatalogEntry {
-                search: format!(
-                    "{} {} {} {} {}",
-                    meta.name, meta.menu, meta.source, meta.inventor, meta.keywords
-                )
-                .to_lowercase(),
-                source: meta.source,
-                name: meta.name,
-                menu: meta.menu,
-                definition,
+            .map(|(meta, definition)| {
+                let name = zh.get(&meta.name).unwrap_or(&meta.name).clone();
+                let menu = meta
+                    .menu
+                    .split(" / ")
+                    .map(|part| zh.get(part.trim()).map_or(part, String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                CatalogEntry {
+                    search: format!(
+                        "{name} {menu} {} {} {} {} {}",
+                        meta.name, meta.menu, meta.source, meta.inventor, meta.keywords
+                    )
+                    .to_lowercase(),
+                    source: meta.source,
+                    name,
+                    menu,
+                    definition,
+                }
             })
             .collect()
     })
