@@ -120,18 +120,24 @@ impl Axis {
         phase: &[f64],
         sign: f64,
     ) -> Result<f64, Block> {
+        // A locked layer selected directly is rejected above. When it is only
+        // carried by a following frame it still rotates relative to that frame
+        // in pCubes, where its base turning angles remain available.
         let valid = |delta: f64| {
             relative.iter().all(|&i| {
-                self.stops[i]
-                    .iter()
-                    .any(|&stop| near_zero(phase[i] + sign * delta - stop))
+                self.stops[i].is_empty()
+                    || self.stops[i]
+                        .iter()
+                        .any(|&stop| near_zero(phase[i] + sign * delta - stop))
             })
         };
         match motion {
             Motion::Exact(a) => valid(*a).then_some(*a).ok_or(Block::NoStop),
             Motion::Steps(steps) => {
                 let dir = steps.signum() as f64;
-                let first = relative[0];
+                let Some(&first) = relative.iter().find(|&&i| !self.stops[i].is_empty()) else {
+                    return Err(Block::NoStop);
+                };
                 let mut candidates: Vec<_> = self.stops[first]
                     .iter()
                     .map(|&a| ((a - phase[first]) * dir * sign).rem_euclid(TAU))

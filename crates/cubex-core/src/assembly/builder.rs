@@ -270,7 +270,7 @@ impl Builder {
         };
         let angle = if snap {
             use std::f64::consts::TAU;
-            let Some(&first) = relative.first() else {
+            let Some(&first) = relative.iter().find(|&&i| !a.stops[i].is_empty()) else {
                 return Ok(());
             };
             let closest = a.stops[first]

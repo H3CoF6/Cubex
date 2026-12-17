@@ -263,3 +263,96 @@ class PlaneImport(unittest.TestCase):
         self.assertEqual(ops[-6]["cut_axis"]["plane"], 1)
         self.assertEqual(ops[-5], {"undo_up_to": 1})
         self.assertEqual(ops[-4], {"hide_containing": [[0, 2, -1]]})
+
+    def test_script_language_functions_and_controls(self):
+        env = Environment()
+        env.script("""
+            function Add(a, b);
+            begin
+                Result := a + b;
+            end;
+            function Factorial(n);
+            begin
+                Result := 1;
+                while n > 1 do begin
+                    Result := Result * n;
+                    n := n - 1;
+                end;
+            end;
+            procedure Bump(var V);
+            begin
+                V := V + 2;
+            end;
+            X := 1;
+            Bump(X);
+            case Add(2, 3) of
+                4: Y := 1;
+                5: Y := 2;
+            else
+                Y := 3;
+            end;
+            Z := Factorial(4);
+            W := 0;
+            for i := 3 downto 1 do W := W * 10 + i;
+        """)
+        self.assertEqual(env.values["x"], 1)
+        self.assertEqual(env.values["y"], 2)
+        self.assertEqual(env.values["z"], 24)
+        self.assertEqual(env.values["w"], 321)
+
+    def test_script_string_helpers_and_var_remove(self):
+        env = Environment()
+        env.script("""
+            S := '0;1;2;';
+            R := Copy(S, 1, 3);
+            P := Pos(';', S);
+            L := Length(S);
+            T := Trim('  hi  ');
+            H := HexToInt('2A');
+            I := IntToStr(42);
+            V := 'x';
+            VarRemove('V');
+        """)
+        self.assertEqual(env.values["r"], "0;1")
+        self.assertEqual(env.values["p"], 2)
+        self.assertEqual(env.values["l"], 6)
+        self.assertEqual(env.values["t"], "hi")
+        self.assertEqual(env.values["h"], 42)
+        self.assertEqual(env.values["i"], "42")
+        self.assertNotIn("v", env.values)
+
+    def test_escaped_semicolon_expression_and_vector_children(self):
+        env = Environment()
+        rgb = env.value("IntToStr(0) + '';'' + IntToStr(1)")
+        self.assertEqual(rgb, "0;1")
+        root = ET.fromstring("""
+          <xml>
+            <Axes TurningAngles="Pi/2" PlaneDistances="-0.5; 0.5">
+              <Axis NormVector="0;0;1"/>
+            </Axes>
+            <Figure>
+              <Part>
+                <Vertices>
+                  <Vector X="1" Y="-1" Z="0"/>
+                  <Vector X="-1" Y="-1" Z="0"/>
+                  <Vector X="-1" Y="1" Z="0"/>
+                  <Vector X="1" Y="1" Z="0"/>
+                  <Vector X="1" Y="-1" Z="1"/>
+                  <Vector X="-1" Y="-1" Z="1"/>
+                  <Vector X="-1" Y="1" Z="1"/>
+                  <Vector X="1" Y="1" Z="1"/>
+                </Vertices>
+                <Faces>
+                  <Face Color="FF0000" VertexIndexes="0;1;2;3"/>
+                  <Face Color="FF0000" VertexIndexes="4;5;6;7"/>
+                  <Face Color="FF0000" VertexIndexes="0;1;5;4"/>
+                  <Face Color="FF0000" VertexIndexes="1;2;6;5"/>
+                  <Face Color="FF0000" VertexIndexes="2;3;7;6"/>
+                  <Face Color="FF0000" VertexIndexes="3;0;4;7"/>
+                </Faces>
+              </Part>
+            </Figure>
+          </xml>""")
+        definition, colors = planar(root, Path("."))
+        self.assertEqual(colors, ["FF0000"])
+        self.assertEqual(len(definition["parts"][0]["surface"][0]["vertices"]), 8)

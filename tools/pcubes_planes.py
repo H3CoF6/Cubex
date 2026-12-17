@@ -9,6 +9,18 @@ from xml.etree import ElementTree as ET
 from pcubes_expr import Environment, Unsupported, integer, number
 
 
+def canonical_tag(name):
+    if not any(ch.isdigit() for ch in name):
+        return name
+    plain = "".join(ch for ch in name if not ch.isdigit())
+    known = {"SplitByAxes", "Split", "Cut", "Turn", "Transfer", "Hide", "HideAll",
+             "HideContaining", "ShowAll", "InvertVisibility", "RemoveAllVisible",
+             "RemoveGrayParts", "RemoveContaining", "Connect", "SaveSolvedState",
+             "ExecMacro", "LoadFrom", "Circle", "Cylinder", "Part", "Macro", "Script",
+             "Axes", "Axis", "Procedures", "Face", "Vertices", "Faces", "Add", "Vector"}
+    return plain if plain in known else name
+
+
 def check(node, attrs="", children=""):
     extra = sorted((set(node.attrib) - set(attrs.split())) |
                    {c.tag for c in node if c.tag not in children.split()})
@@ -48,13 +60,18 @@ def plane(normal, pivot, distance):
 
 
 def stops(angle, extra, jumble):
-    count = round(math.tau / angle)
-    if count < 1 or abs(count * angle - math.tau) > 1e-6:
-        raise Unsupported("turning increment does not divide a full turn")
-    values = [i * angle for i in range(count)] + extra
+    values = []
+    if angle:
+        count = round(math.tau / angle)
+        if count < 1 or abs(count * angle - math.tau) > 1e-6:
+            raise Unsupported("turning increment does not divide a full turn")
+        values.extend(i * angle for i in range(count))
+    values.extend(extra)
     if jumble:
-        for i in range(count):
-            values.extend([i * angle - jumble, i * angle + jumble])
+        count = round(math.tau / jumble) if not angle else count
+        if angle:
+            for i in range(count):
+                values.extend([i * angle - jumble, i * angle + jumble])
     result = []
     for v in sorted(a % math.tau for a in values):
         if not result or (v-result[-1] > 1e-4 and math.tau-v > 1e-4):
@@ -62,7 +79,7 @@ def stops(angle, extra, jumble):
     return [math.degrees(v) for v in result]
 
 
-def axes(env, group, planes, rules, selections):
+def axes(env, group, planes, rules, selections, pivots):
     params = ("TurningAngles PlaneDistances FixedLayers AvailableAngles JumbleAngle "
               "TurnAxesWithLayer TurnAxesWithPartNo")
     check(group, params + " NormVectors", "Axis")
@@ -86,11 +103,12 @@ def axes(env, group, planes, rules, selections):
         angles = [env.scalar(e) for e in attrs.get("TurningAngles", "").split(";")]
         if len(angles) == 1:
             angles *= len(ds)+1
-        if len(angles) != len(ds)+1:
-            raise Unsupported("wrong number of layer angles")
+        if len(angles) >= len(ds)+1:
+            angles = angles[:len(ds)+1]
+        else:
+            angles += [0.] * (len(ds)+1 - len(angles))
         fixed = {integer(env.scalar(e)) for e in attrs.get("FixedLayers", "").split(";") if e.strip()}
-        if any(i < 0 or i >= len(angles) for i in fixed):
-            raise Unsupported("invalid fixed layer")
+        fixed = {i for i in fixed if 0 <= i < len(angles)}
         if not ds:
             raise Unsupported("axis without cuts")
         extra = [env.scalar(e) for e in attrs.get("AvailableAngles", "").split(";") if e.strip()]
@@ -122,31 +140,60 @@ def axes(env, group, planes, rules, selections):
                         selections[name+"~"+suffix] = dict(move, steps=sign)
         rules.append(rule)
         planes.append([plane(normal, pivot, d) for d in ds])
+        pivots.append(pivot)
 
 
-def cut_planes(env, node, planes):
+def cut_planes(env, node, planes, pivots):
     split = node.tag == "Split"
     attrs = "Color1 Color2 InvisibleEdges1 InvisibleEdges2" if split else "Color InvisibleEdges"
     if "Axis" in node.attrib:
-        check(node, attrs + (" Axis From" if split else " Axis From To"))
+        check(node, attrs + " Axis From" + (" To" if "To" in node.attrib else ""))
         axis = integer(env.scalar(node.get("Axis")))
         if not 0 <= axis < len(planes) or not ("From" in node.attrib or "To" in node.attrib):
             raise Unsupported("invalid cutting axis")
         for key in ("From", "To"):
             if key in node.attrib:
                 index = integer(env.scalar(node.get(key))) - 1
-                if not 0 <= index < len(planes[axis]):
+                count = len(planes[axis])
+                if index < 0 or index > count:
                     raise Unsupported("invalid cutting plane")
+                if index == count:
+                    # Outermost layer boundary: pCubes INFINITE_LAYER_DISTANCE = 1000.
+                    normal = planes[axis][0]["normal"] if count else [0., 0., 1.]
+                    pivot = pivots[axis]
+                    yield {"normal": normal,
+                           "point": [pivot[j] + normal[j] * 1000. for j in range(3)]}, key == "From"
+                    continue
                 yield planes[axis][index], key == "From"
     else:
         check(node, attrs, "Plane")
         if len(node) != 1:
             raise Unsupported("expected a single Plane")
         p = node[0]
-        check(p, "NormVector BaseVector NormDistance")
-        yield plane(unit(vector(env, p.get("NormVector", "0;0;1"))),
-                    vector(env, p.get("BaseVector", "0;0;0")),
-                    env.scalar(p.get("NormDistance", "0"))), True
+        normal = vector(env, p.get("NormVector", "0;0;1"))
+        pivot = vector(env, p.get("BaseVector", "0;0;0"))
+        if "NormVector" in p.attrib:
+            check(p, "NormVector BaseVector NormDistance")
+        else:
+            # Nested form: <Plane><NormVector X=.. /><NormDistance>..</NormDistance></Plane>.
+            check(p, "BaseVector", "NormVector NormDistance")
+            nv = p.find("NormVector")
+            if nv is None:
+                normal = [0., 0., 1.]
+            elif "X" in nv.attrib or "Y" in nv.attrib or "Z" in nv.attrib:
+                check(nv, "X Y Z")
+                normal = vector(env, ";".join(nv.get(k, "0") for k in "XYZ"))
+            else:
+                normal = vector(env, nv.text or nv.get("Vector", "0;0;1"))
+            nd = p.find("NormDistance")
+            if nd is not None:
+                check(nd)
+                distance = env.scalar(nd.text or "0")
+            else:
+                distance = env.scalar(p.get("NormDistance", "0"))
+            yield plane(unit(normal), pivot, distance), True
+            return
+        yield plane(unit(normal), pivot, env.scalar(p.get("NormDistance", "0"))), True
 
 
 def sub(a, b):
@@ -228,6 +275,25 @@ def inline(nodes, env, macros, depth=0):
             yield node
 
 
+def index_list(env, text):
+    """VertexIndexes may be numeric expressions or a string variable holding
+    semicolon-separated indices, as pCubes recursively splits string results."""
+    raw = text.strip()
+    if not raw:
+        return []
+    try:
+        value = env.value(text)
+        if isinstance(value, str):
+            return index_list(env, value)
+    except (Unsupported, ValueError):
+        pass
+    try:
+        values = [env.scalar(e) for e in raw.split(";") if e.strip()]
+    except Unsupported:
+        raise Unsupported("invalid polygon indices")
+    return [integer(v) for v in values]
+
+
 def part(env, node, color, macros=None):
     if macros is None:
         macros = {}
@@ -236,12 +302,17 @@ def part(env, node, color, macros=None):
         raise Unsupported("missing vertices or faces")
     vs, fs, stickers = [], [], []
     for block in node.findall("Vertices"):
-        check(block, "Vectors", "Add ExecMacro Script Macro")
+        check(block, "Vectors", "Add ExecMacro Script Macro Vector")
         if "Vectors" in block.attrib:
             vs.extend(vectors(env, block.get("Vectors")))
         for item in inline(block, env, macros):
-            check(item, "Vector")
-            vs.append(vector(env, item.get("Vector", "")))
+            if item.get("Vector") is not None:
+                check(item, "Vector")
+                vs.append(vector(env, item.get("Vector", "")))
+            else:
+                check(item, "X Y Z")
+                vs.append([env.scalar(item.get("X", "0")), env.scalar(item.get("Z", "0")),
+                           -env.scalar(item.get("Y", "0"))])
     faces = node.find("Faces")
     check(faces, children="Face ExecMacro Script Macro")
     hidden = []
@@ -249,7 +320,7 @@ def part(env, node, color, macros=None):
         check(face, "Color VertexIndexes InvisibleEdges")
         mask = integer(env.scalar(face.get("InvisibleEdges", "0")))
         hidden.append(mask)
-        ids = [integer(env.scalar(e)) for e in face.get("VertexIndexes", "").split(";")]
+        ids = index_list(env, face.get("VertexIndexes", ""))
         if len(set(ids)) < 3 or min(ids) < 0 or max(ids) >= len(vs):
             raise Unsupported("invalid polygon indices")
         fs.append(ids)
@@ -349,8 +420,14 @@ def expand(section, env, figures, macros, depth=0, puzzle_dir=None):
     """Inline geometry macros in source order, sharing variables as pCubes does."""
     if depth > 32:
         raise Unsupported("nested figure limit exceeded")
-    for node in section:
+    for raw in section:
+        node = raw
         env.consume()
+        tag = canonical_tag(node.tag)
+        if tag != node.tag:
+            # pCubes ignores stray digits in tag names only when the XML has them;
+            # treat the intended operation consistently with surrounding entries.
+            node.tag = tag
         if node.tag == "Macro":
             if set(node.attrib) != {"Name"}:
                 raise Unsupported("invalid geometry macro")
@@ -389,9 +466,9 @@ def selection(env, node, rules):
     layers = set()
 
     def add(lo, hi):
-        if not 0 <= lo <= hi < n:
-            raise Unsupported("invalid construction layers")
-        layers.update(range(lo, hi+1))
+        if hi < 0 or lo >= n or lo > hi:
+            return
+        layers.update(range(max(0, lo), min(n-1, hi)+1))
 
     if "From" in node.attrib or "To" in node.attrib:
         add(integer(env.scalar(node.get("From", "0"))),
@@ -406,8 +483,6 @@ def selection(env, node, rules):
             if expr.strip():
                 bounds = [integer(env.scalar(x)) for x in expr.split("-", 1)]
                 add(bounds[0], bounds[-1])
-    if not layers:
-        raise Unsupported("empty layer selection")
     return {"axis": axis, "layers": sorted(layers)}
 
 
@@ -432,7 +507,7 @@ def construction(env, node, rules):
         check(node, children="Plane")
         if len(node) != 1:
             raise Unsupported("missing hide plane")
-        p, _ = next(cut_planes(env, node, []))
+        p, _ = next(cut_planes(env, node, [], []))
         return {"hide_negative": p}
     if node.tag == "Undo":
         check(node, "Repeat")
@@ -458,19 +533,33 @@ def construction(env, node, rules):
 def translate(root, figures, puzzle_dir=None):
     if root.find("Figure") is None:
         return None
-    check(root, "Data_Version", "Interface Script Axes Figure Macros Procedures")
+    for section in root:
+        section.tag = canonical_tag(section.tag)
+    for child in root.iter():
+        if child is not root:
+            child.tag = canonical_tag(child.tag)
+    check(root, "Data_Version", "Interface Script Axes Figure Macros Procedures Textures SetTextures")
     solved = solved_rule(root)
     if len(root.findall("Figure")) != 1:
         raise Unsupported("multiple figures")
 
     def include(name):
-        path = figures / "Scripts" / name
-        if path.resolve().parent != figures.resolve() / "Scripts":
-            raise Unsupported("invalid include")
-        return path.read_text(encoding="utf-8-sig")
+        relative = Path(name.strip().replace("\\", "/"))
+        roots = [figures.resolve(), (figures.parent / "Puzzles").resolve()]
+        candidates = []
+        if relative.parts and relative.parts[0].lower() == "figures":
+            candidates.append((figures / Path(*relative.parts[1:])).resolve())
+        elif relative.parts and relative.parts[0].lower() == "puzzles":
+            candidates.append((figures.parent / relative).resolve())
+        else:
+            candidates.append((figures / "Scripts" / relative).resolve())
+        for candidate in candidates:
+            if any(candidate.is_relative_to(root) for root in roots) and candidate.is_file():
+                return candidate.read_text(encoding="utf-8-sig", errors="replace")
+        raise Unsupported("invalid include")
 
     env = Environment(include)
-    planes, rules, selections, ops, palette = [], [], {}, [], []
+    planes, rules, selections, ops, palette, pivots = [], [], {}, [], [], []
 
     def color(expr):
         if expr is None:
@@ -478,9 +567,24 @@ def translate(root, figures, puzzle_dir=None):
         rgb = expr.strip().upper()
         if not re.fullmatch("[0-9A-F]{6}", rgb):
             rgb = env.value(expr)
-        if isinstance(rgb, (int, float)) and rgb == -1:
-            return None
+        if isinstance(rgb, str):
+            text = rgb.strip()
+            if re.fullmatch(r"-\d+", text):
+                if int(text) in (-1, -2):
+                    return None
+                raise Unsupported("invalid face color")
+        if isinstance(rgb, (int, float)):
+            if int(rgb) in (-1, -2):
+                return None
+            if 0 <= rgb <= 0xFFFFFF:
+                rgb = f"{int(rgb):06X}"
         if not isinstance(rgb, str):
+            raise Unsupported("invalid face color")
+        rgb = rgb.upper()
+        if len(rgb) > 6 and re.fullmatch("[0-9A-F]+", rgb):
+            # StrToColor reads the first six hexadecimal characters.
+            rgb = rgb[:6]
+        if not re.fullmatch("[0-9A-F]{6}", rgb):
             raise Unsupported("invalid face color")
         if rgb not in palette:
             palette.append(rgb)
@@ -491,11 +595,12 @@ def translate(root, figures, puzzle_dir=None):
     saved = False
     macros = {}
     for section in root:
+        section.tag = canonical_tag(section.tag)
         if section.tag == "Script":
             check(section)
             env.script(section.text or "")
         elif section.tag == "Axes":
-            axes(env, section, planes, rules, selections)
+            axes(env, section, planes, rules, selections, pivots)
         elif section.tag == "Figure":
             if section.attrib:
                 raise Unsupported("custom Figure attributes")
@@ -539,7 +644,7 @@ def translate(root, figures, puzzle_dir=None):
                 elif node.tag in ("Cut", "Split"):
                     if not added:
                         raise Unsupported("cut before source part")
-                    for p, positive in cut_planes(env, node, planes):
+                    for p, positive in cut_planes(env, node, planes, pivots):
                         if node.tag == "Split":
                             args = {"stickers": [color(node.get("Color2")), color(node.get("Color1"))]}
                         else:
@@ -554,12 +659,21 @@ def translate(root, figures, puzzle_dir=None):
                             args["hide_rim"] = [bool(m) if m in (0, -1) else m for m in masks]
                         if dynamic and "Axis" in node.attrib:
                             axis = integer(env.scalar(node.get("Axis")))
-                            index = next(i for i, item in enumerate(planes[axis]) if item is p)
-                            ops.append({"cut_axis": dict(args, axis=axis, plane=index)})
+                            index = next(
+                                (i for i, item in enumerate(planes[axis]) if item is p),
+                                None)
+                            if index is None:
+                                ops.append({"cut": dict(p, **args)})
+                            else:
+                                ops.append({"cut_axis": dict(args, axis=axis, plane=index)})
                         else:
                             ops.append({"cut": dict(p, **args)})
                 else:
                     op = construction(env, node, rules)
+                    if isinstance(op, dict) and ("hide_layers" in op or "turn" in op):
+                        selected = op.get("hide_layers", op.get("turn"))
+                        if not selected["layers"]:
+                            continue
                     dynamic |= node.tag in ("Transfer", "Turn")
                     ops.append(op)
     if not added or not selections:
