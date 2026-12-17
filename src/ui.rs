@@ -590,7 +590,7 @@ impl Cubex {
             && let Some((path, angle)) = self.preview.take()
         {
             let commit = angle.abs() > 0.43;
-            self.start_animation(path, angle, now, true, commit);
+            self.start_animation(path, angle, now, commit);
         }
 
         for i in 0..18 {

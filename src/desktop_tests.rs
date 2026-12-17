@@ -84,15 +84,21 @@ fn scramble_and_switch() {
     for i in 0..board::BUILTIN_CUBES {
         app.select_cube(i);
         app.scramble();
-        let expected = (app.session.puzzle().part_count() * 3 / 4).max(20);
-        for n in 0..=expected {
-            app.tick(n as f64);
-        }
+        let expected = (app.session.puzzle().part_count() * 3 / 4).max(20) * 3;
+        app.tick(10.);
+        app.tick(11.);
+        assert_eq!(app.scramble_moves.len(), expected / 2);
+        assert!(app.preview.is_some());
+        app.tick(11.999);
+        assert!(app.phase == Phase::Scrambling && app.started_at.is_none());
+        app.tick(12.);
+        assert_eq!(app.started_at, Some(12.));
+        assert!(app.preview.is_none());
         assert_eq!(app.scramble_moves.len(), expected);
         if i == 0 {
-            assert_eq!(expected, 20);
+            assert_eq!(expected, 60);
         } else if i == 3 {
-            assert!(expected > 20);
+            assert!(expected > 60);
         }
         assert!(app.phase == Phase::Playing);
         assert!(!app.session.is_solved());

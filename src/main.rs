@@ -136,10 +136,7 @@ pub struct Drag {
     pub locked: Option<(usize, Vec2)>,
 }
 
-pub struct Queued {
-    pub turn: String,
-    pub user: bool,
-}
+const SCRAMBLE_SECONDS: f64 = 2.;
 
 pub struct Animation {
     pub turn: Path,
@@ -147,7 +144,6 @@ pub struct Animation {
     pub target: f64,
     pub started: f64,
     pub duration: f64,
-    pub user: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -308,7 +304,8 @@ pub struct Cubex {
     pub preview: Option<(Path, f64)>,
     pub blocked: Option<(String, Block)>,
     pub animation: Option<Animation>,
-    pub queue: VecDeque<Queued>,
+    pub queue: VecDeque<String>,
+    scramble_started: Option<f64>,
     pub scramble_moves: Vec<String>,
     pub user_moves: Vec<String>,
     pub phase: Phase,
@@ -334,6 +331,7 @@ impl Default for Cubex {
             preview: None,
             animation: None,
             queue: VecDeque::new(),
+            scramble_started: None,
             scramble_moves: vec![],
             user_moves: vec![],
             phase: Phase::Idle,
@@ -382,6 +380,7 @@ impl Cubex {
         self.preview = None;
         self.animation = None;
         self.queue.clear();
+        self.scramble_started = None;
         self.scramble_moves.clear();
         self.user_moves.clear();
         self.phase = Phase::Idle;
@@ -392,11 +391,36 @@ impl Cubex {
     fn scramble(&mut self) {
         self.reset_cube();
         let state = self.session.puzzle().clone();
-        let turns = (state.part_count() * 3 / 4).max(20);
+        let turns = (state.part_count() * 3 / 4).max(20) * 3;
         let (_, steps) = scramble_path(state, turns, &mut fastrand::Rng::new());
-        self.queue
-            .extend(steps.into_iter().map(|turn| Queued { turn, user: false }));
-        self.phase = Phase::Scrambling;
+        self.queue = steps.into();
+        if !self.queue.is_empty() {
+            self.phase = Phase::Scrambling;
+        }
+    }
+
+    fn tick_scramble(&mut self, now: f64) {
+        let start = *self.scramble_started.get_or_insert(now);
+        let total = self.scramble_moves.len() + self.queue.len();
+        let progress = ((now - start) / SCRAMBLE_SECONDS).clamp(0., 1.) * total as f64;
+
+        // Apply every elapsed move, even when several fit between frames.
+        while self.scramble_moves.len() < progress.floor() as usize {
+            let name = self.queue.pop_front().unwrap();
+            self.session.play(name.clone());
+            self.scramble_moves.push(name);
+        }
+        if let Some(name) = self.queue.front() {
+            self.preview = self.session.puzzle().plan(name).ok().map(|path| {
+                let angle = path.angle * progress.fract();
+                (path, angle)
+            });
+        } else {
+            self.preview = None;
+            self.scramble_started = None;
+            self.phase = Phase::Playing;
+            self.started_at = Some(now);
+        }
     }
 
     fn solve_reset(&mut self) {
@@ -409,7 +433,7 @@ impl Cubex {
         self.cube_query.clear();
     }
 
-    fn start_animation(&mut self, turn: Path, from: f64, now: f64, user: bool, commit: bool) {
+    fn start_animation(&mut self, turn: Path, from: f64, now: f64, commit: bool) {
         self.preview = Some((turn.clone(), from));
         self.animation = Some(Animation {
             target: if commit { turn.angle } else { 0. },
@@ -417,15 +441,17 @@ impl Cubex {
             from,
             started: now,
             duration: if self.queue.is_empty() { 0.15 } else { 0.075 },
-            user,
         });
     }
 
     fn enqueue_user(&mut self, turn: String) {
-        self.queue.push_back(Queued { turn, user: true });
+        self.queue.push_back(turn);
     }
 
     fn tick(&mut self, now: f64) {
+        if self.phase == Phase::Scrambling {
+            return self.tick_scramble(now);
+        }
         if let Some(anim) = &self.animation {
             let u = ((now - anim.started) / anim.duration).clamp(0., 1.);
             self.preview = Some((
@@ -438,10 +464,7 @@ impl Cubex {
                 if anim.target != 0. {
                     let name = anim.turn.name;
                     self.session.play(name.clone());
-                    if !anim.user {
-                        self.scramble_moves.push(name.clone());
-                    }
-                    if anim.user && self.phase == Phase::Playing {
+                    if self.phase == Phase::Playing {
                         self.user_moves.push(name);
                         if self.session.is_solved() {
                             let started = self.started_at.unwrap_or(now);
@@ -454,25 +477,20 @@ impl Cubex {
         }
         if self.drag.is_none() && self.animation.is_none() {
             while let Some(queued) = self.queue.pop_front() {
-                match self.session.puzzle().plan(&queued.turn) {
+                match self.session.puzzle().plan(&queued) {
                     Ok(path) => {
                         self.blocked = None;
-                        self.start_animation(path, 0., now, queued.user, true);
+                        self.start_animation(path, 0., now, true);
                     }
                     Err(reason) => {
-                        self.session.play(queued.turn.clone());
-                        self.blocked = Some((queued.turn, reason));
+                        self.session.play(queued.clone());
+                        self.blocked = Some((queued, reason));
                     }
                 }
                 if self.animation.is_some() {
                     break;
                 }
             }
-        }
-        if self.phase == Phase::Scrambling && self.animation.is_none() && self.queue.is_empty() {
-            self.phase = Phase::Playing;
-            self.started_at = Some(now);
-            self.elapsed = 0.;
         }
     }
 
