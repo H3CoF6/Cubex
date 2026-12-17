@@ -404,3 +404,20 @@ fn bagua_blocks_whole_puzzle_after_three_turns() {
     }
     assert!(app.session.is_solved());
 }
+
+#[test]
+fn wide_turn_scramble_and_classic_edge_drag() {
+    let index = board::catalog_entries()
+        .iter()
+        .position(|entry| entry.source.ends_with("Chimera Super Giant 2x2+10x10.xml"))
+        .unwrap();
+    let puzzle = Board::load(board::BUILTIN_CUBES + index);
+    assert!(puzzle.scramble_axis("3Rw").is_some());
+    let (_, moves) = scramble_path(puzzle, 6, &mut fastrand::Rng::with_seed(42));
+    assert_eq!(moves.len(), 6);
+    let cube = Board::load(0);
+    for x in [-1.5, 1.5] {
+        let name = cube.drag_name(0, V::X * x, true, false).unwrap();
+        assert!(cube.plan(&name).is_ok());
+    }
+}

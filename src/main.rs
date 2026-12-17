@@ -350,27 +350,24 @@ mod audit;
 
 fn scramble_path(mut state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board, Vec<String>) {
     let mut steps = Vec::new();
-    let mut options = state.scramble_options();
-    let axis_of = |name: &String| {
-        if name.starts_with('A') {
-            name.as_bytes()[1]
-        } else {
-            Turn::parse(&name.to_uppercase()).unwrap().axis as u8
-        }
-    };
+    let mut options: Vec<_> = state
+        .scramble_options()
+        .into_iter()
+        .map(|name| (state.scramble_axis(&name), name))
+        .collect();
     let mut previous = None;
 
     for _ in 0..turns {
         rng.shuffle(&mut options);
         // Prefer a new axis, but allow constrained puzzles to stay on one.
-        options.sort_by_key(|name| Some(axis_of(name)) == previous);
-        let Some((name, next)) = options.iter().find_map(|name| {
+        options.sort_by_key(|(axis, _)| *axis == previous);
+        let Some((axis, name, next)) = options.iter().find_map(|(axis, name)| {
             let next = state.attempt(name)?;
-            (!next.is_solved()).then_some((name, next))
+            (!next.is_solved()).then_some((*axis, name, next))
         }) else {
             break;
         };
-        previous = Some(axis_of(name));
+        previous = axis;
         state = next;
         steps.push(name.clone());
     }

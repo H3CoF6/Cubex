@@ -1,10 +1,10 @@
-use flate2::read::GzDecoder;
 use cubex_core::{
     Puzzle,
     assembly::{Assembly, Block},
     cube::{Cube, Turn},
     geometry::Solid,
 };
+use flate2::read::GzDecoder;
 use glam::DVec3 as V;
 use serde::Deserialize;
 use serde_json::Value;
@@ -154,16 +154,20 @@ fn load_pcubes(json: &str) -> Pcubes {
                     strict_axes.push((normal, pivot));
                     strict_axes.len() - 1
                 });
-            let min = turn.get("min").and_then(Value::as_f64).unwrap_or(f64::NEG_INFINITY);
-            let max = turn.get("max").and_then(Value::as_f64).unwrap_or(f64::INFINITY);
+            let min = turn
+                .get("min")
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::NEG_INFINITY);
+            let max = turn
+                .get("max")
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::INFINITY);
             let names: Vec<(String, f64)> = turn
                 .get("degrees")
                 .and_then(Value::as_object)
                 .map(|map| {
                     map.iter()
-                        .filter_map(|(name, angle)| {
-                            Some((name.clone(), angle.as_f64()?))
-                        })
+                        .filter_map(|(name, angle)| Some((name.clone(), angle.as_f64()?)))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -216,7 +220,13 @@ fn load_pcubes(json: &str) -> Pcubes {
 }
 
 impl Pcubes {
-    fn strict_drag_name(&self, axis: usize, point: V, positive: bool, half: bool) -> Option<String> {
+    fn strict_drag_name(
+        &self,
+        axis: usize,
+        point: V,
+        positive: bool,
+        half: bool,
+    ) -> Option<String> {
         let (normal, pivot) = *self.strict_axes.get(axis)?;
         let distance = (point - pivot).dot(normal);
         let mut best: Option<(f64, &str)> = None;
@@ -405,7 +415,7 @@ impl Board {
                     }
                     if layer > 0.5 { 1 } else { -1 }
                 } else {
-                    layer.round() as i8
+                    layer.round().clamp(-1., 1.) as i8
                 };
                 self.key(
                     Turn {
@@ -449,6 +459,22 @@ impl Board {
             Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.part_count(),
             Self::Pcubes(p) => p.assembly.part_count(),
         }
+    }
+
+    pub fn scramble_axis(&self, name: &str) -> Option<usize> {
+        if let Self::Pcubes(p) = self {
+            if !p.strict_turns.is_empty() {
+                return p
+                    .strict_turns
+                    .iter()
+                    .find(|t| t.names.iter().any(|(n, _)| n == name))
+                    .map(|t| t.axis);
+            }
+        }
+        if let Some(rest) = name.strip_prefix('A') {
+            return rest.split_once('L')?.0.parse().ok();
+        }
+        Turn::parse(&name.to_ascii_uppercase()).map(|turn| turn.axis)
     }
 
     pub fn scramble_options(&self) -> Vec<String> {
