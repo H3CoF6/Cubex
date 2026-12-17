@@ -430,6 +430,9 @@ impl Scene {
         }
     }
     pub fn png(&self, size: u32) -> Result<Vec<u8>, String> {
+        self.raster(size)?.encode_png().map_err(|e| e.to_string())
+    }
+    pub fn raster(&self, size: u32) -> Result<Pixmap, String> {
         let mut image = Pixmap::new(size, size).ok_or("Invalid image size")?;
         for poly in &self.0 {
             let mut path = PathBuilder::new();
@@ -451,7 +454,7 @@ impl Scene {
                 );
             }
         }
-        image.encode_png().map_err(|e| e.to_string())
+        Ok(image)
     }
 }
 #[cfg(test)]

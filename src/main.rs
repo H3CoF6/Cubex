@@ -47,7 +47,12 @@ pub fn cubes() -> &'static Vec<CubeSpec> {
                 "Bagua · 45°",
                 "dayan bagua da yan ba gua 大雁八卦魔方 异形 pcubes",
             ),
-            builtin_spec("skewb", "斜转魔方", "Skewb · 120°", "skewb 斜转魔方 异形 pcubes"),
+            builtin_spec(
+                "skewb",
+                "斜转魔方",
+                "Skewb · 120°",
+                "skewb 斜转魔方 异形 pcubes",
+            ),
             builtin_spec(
                 "pyraminx",
                 "金字塔魔方",
@@ -341,6 +346,37 @@ impl Default for Cubex {
     }
 }
 
+mod audit;
+
+fn scramble_path(mut state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board, Vec<String>) {
+    let mut steps = Vec::new();
+    let mut options = state.scramble_options();
+    let axis_of = |name: &String| {
+        if name.starts_with('A') {
+            name.as_bytes()[1]
+        } else {
+            Turn::parse(&name.to_uppercase()).unwrap().axis as u8
+        }
+    };
+    let mut previous = None;
+
+    for _ in 0..turns {
+        rng.shuffle(&mut options);
+        // Prefer a new axis, but allow constrained puzzles to stay on one.
+        options.sort_by_key(|name| Some(axis_of(name)) == previous);
+        let Some((name, next)) = options.iter().find_map(|name| {
+            let next = state.attempt(name)?;
+            (!next.is_solved()).then_some((name, next))
+        }) else {
+            break;
+        };
+        previous = Some(axis_of(name));
+        state = next;
+        steps.push(name.clone());
+    }
+    (state, steps)
+}
+
 impl Cubex {
     fn reset_cube(&mut self) {
         self.session = Session::new(Board::load(self.cube));
@@ -358,34 +394,11 @@ impl Cubex {
 
     fn scramble(&mut self) {
         self.reset_cube();
-        let mut state = self.session.puzzle().clone();
-        let mut options = state.scramble_options();
-        let axis_of = |name: &String| {
-            if name.starts_with('A') {
-                name.as_bytes()[1]
-            } else {
-                Turn::parse(&name.to_uppercase()).unwrap().axis as u8
-            }
-        };
-        let mut previous = None;
+        let state = self.session.puzzle().clone();
         let turns = (state.part_count() * 3 / 4).max(20);
-        for _ in 0..turns {
-            fastrand::shuffle(&mut options);
-            // Prefer a new axis, but allow constrained puzzles to stay on one.
-            options.sort_by_key(|name| Some(axis_of(name)) == previous);
-            let Some((name, next)) = options.iter().find_map(|name| {
-                let next = state.attempt(name)?;
-                (!next.is_solved()).then_some((name, next))
-            }) else {
-                break;
-            };
-            previous = Some(axis_of(name));
-            state = next;
-            self.queue.push_back(Queued {
-                turn: name.clone(),
-                user: false,
-            });
-        }
+        let (_, steps) = scramble_path(state, turns, &mut fastrand::Rng::new());
+        self.queue
+            .extend(steps.into_iter().map(|turn| Queued { turn, user: false }));
         self.phase = Phase::Scrambling;
     }
 
@@ -563,6 +576,9 @@ fn check_catalog() -> i32 {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--audit-desktop") {
+        std::process::exit(audit::run());
+    }
     if std::env::args().nth(1).as_deref() == Some("--check-catalog") {
         std::process::exit(check_catalog());
     }
