@@ -261,6 +261,11 @@ impl Assembly {
         Ok(self.plan(name)?.moving)
     }
 
+    /// Number of rigid parts, including hidden and compound parts.
+    pub fn part_count(&self) -> usize {
+        self.parts.len()
+    }
+
     /// Host-side identities remain stable across poses, even for compound parts.
     pub fn surfaces(&self) -> impl Iterator<Item = (usize, usize, Solid)> + '_ {
         self.parts

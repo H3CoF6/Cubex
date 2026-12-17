@@ -360,7 +360,8 @@ impl Cubex {
             }
         };
         let mut previous = None;
-        for _ in 0..20 {
+        let turns = (state.part_count() * 3 / 4).max(20);
+        for _ in 0..turns {
             fastrand::shuffle(&mut options);
             // Prefer a new axis, but allow constrained puzzles to stay on one.
             options.sort_by_key(|name| Some(axis_of(name)) == previous);

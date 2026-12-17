@@ -84,10 +84,16 @@ fn scramble_and_switch() {
     for i in 0..CUBES.len() {
         app.select_cube(i);
         app.scramble();
-        for n in 0..=20 {
+        let expected = (app.session.puzzle().part_count() * 3 / 4).max(20);
+        for n in 0..=expected {
             app.tick(n as f64);
         }
-        assert_eq!(app.scramble_moves.len(), 20);
+        assert_eq!(app.scramble_moves.len(), expected);
+        if i == 0 {
+            assert_eq!(expected, 20);
+        } else if i == 3 {
+            assert!(expected > 20);
+        }
         assert!(app.phase == Phase::Playing);
         assert!(!app.session.is_solved());
         for name in app.scramble_moves.clone().iter().rev() {

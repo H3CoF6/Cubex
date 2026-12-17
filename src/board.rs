@@ -280,6 +280,14 @@ impl Board {
         }
     }
 
+    pub fn part_count(&self) -> usize {
+        match self {
+            Self::Classic(c) => c.observe().len(),
+            Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.part_count(),
+            Self::Pcubes(p) => p.assembly.part_count(),
+        }
+    }
+
     pub fn scramble_options(&self) -> Vec<String> {
         let mut names = match self {
             Self::Classic(_) => ["R", "U", "F", "L", "D", "B"].map(String::from).to_vec(),
