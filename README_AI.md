@@ -1,0 +1,173 @@
+# Cubex
+
+Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让人和 AI 在同一套规则下尝试复原，让观众看到一次试转如何变成猜想、实验、短公式和可复现的教程。
+
+在项目根目录运行 `cargo run` 启动经典三阶。魔方由六次平面切割生成。运行 `cargo test --workspace` 检查几何、转动、回放、拾取和图片导出。
+
+- 左侧菜单栏可收起为图标栏，包含魔方模拟、Agent 模式、多 Agent 竞速、深浅模式切换和设置。
+- 拖动色块转层，短距离试转后松手会回弹。拖动空白处或按住右键拖动可改变视角，滚轮缩放。
+- 按 R、L、U、D、F、B 转动外层，M、E、S 转动中层。按住 Shift 反向转动。记号跟随魔方的坐标轴，右上角的方向标随视角更新。
+- 右侧面板提供打乱和复原。打乱会做 20 步随机转动，结束后开始计时和计步；复原回到复原态并清空步骤。打乱步骤和我的步骤默认收起，点击展开查看。
+- 右侧面板底部是带搜索的魔方选择器。设置页提供魔方元数据导入入口和多个 OpenAI 兼容的 AI 配置，配置保存在用户配置目录的 `cubex/ai.json`。
+
+在右侧选择器切换内置魔方会重置局面、计时和步骤。所有内置魔方均支持拖拽、打乱和复原。遇到机械阻挡时，左上角显示动作和原因，局面和步数保持不变。异形魔方的拖动会按点击位置的局部运动方向选择转轴和所在层，不要求转轴沿世界坐标轴。
+
+- Puppet I（傀儡 1 号）使用下文的离线分享样本，从复原态开始。R、U、F 转一层，L、D、B 对应宽转 r、u、f。按住 Shift 反向，按住空格再按键或拖动可做有方向的半转。例如按 D 做 u，此时 R 可以转，Shift + R 会被挡住。
+- 大雁八卦（DaYan Bagua）使用 Skallos 编写的 pCubes `Other cubes/OctoCube/Bagua.xml`，包含 146 个零件。按键或拖动每步转 45°，中层转动后方向标和选层跟随转轴。六个中心的卦纹由桌面端绘制，复原沿用原模型的颜色方向规则，不检查中心图案朝向。
+- Wallcube 使用 pCubes 的 `Cubic/3x3xN cube/3x3x4 Wallcube.xml` 导出定义，设计者 Traiphum Prungtaengkit，原模型作者 xchemist。拖动可选中不同宽度的层，内核会自动联动跨层零件。Shift + L 执行 A0L0，L 执行 A0L0'。
+- 斜转魔方（Skewb）、金字塔魔方（Pyraminx）、五魔方（Megaminx）、变形金字塔（Mastermorphix）、轴魔方（Axis Cube）、镜面魔方（Mirror Cube）和鬼魔方（Ghost Cube）使用对应的 pCubes 定义与调色板。五魔方有 12 色，镜面与鬼魔方为单色并按六个有向平面判定复原；鬼魔方的随层转轴会在转动后带着选层和方向标一起转。
+- 曲线直升机（Curvy Copter）和直升机魔方（Helicopter Cube）支持摇移停位。普通拖动执行标准转动，按住空格拖动会走到下一个合法停位，例如曲线直升机 70.53° 的摇移角；打乱和逆向回放同样覆盖这些停位。
+
+界面内嵌基于思源黑体的中文字体子集 CubexCN，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。
+
+## pCubes 元数据
+
+从项目根目录运行以下命令，用 Python 3.8+ 标准库导出 UTF-8 JSON 目录。
+
+```sh
+python3 tools/import_pcubes.py ../pCubes/Puzzles > catalog.json
+```
+
+每条记录的 `source` 是相对于输入目录的路径。原始文件版本保存在 `version`，`fields` 下各字段均为字符串数组，保留多条菜单和链接。缺少 Interface 或菜单的文件列在 `skipped`，解析失败的文件列在 `errors` 且命令返回非零状态。默认只读取 XML 元数据，导入过程不会执行魔方脚本。
+
+## 无界面试转
+
+`cubex-twistylab` 从标准输入读取 TwistyLab v1 分享码或分享接口的 JSON 响应。支持基本循环、逆转、同一基本转动的二次组合、连体组和离散碰撞轨道。默认使用离散规则，忽略附带解法和显示模型。
+
+以下示例使用 [傀儡 1 号分享](https://twistylab.app/api/shares/IV3ddVOhDKHn) 去掉解法后的离线样本。省略 `--solved` 时从分享局面开始。
+
+```sh
+cargo run -q -p cubex-twistylab --example play -- --solved u "R'" R2 < crates/cubex-twistylab/tests/puppet.code
+```
+
+做完 `u` 后，`R'` 被挡，局面保持不变。随后 `R2` 沿 `R` 方向通过。输出的有符号步数表示在碰撞轨道上走了多少格。显式指定方向可调用 `Session::play(Motion { ... })`，自动选择可行方向可用 `play_named`。
+
+原生三维谜题通过 `cubex_core::assembly::Assembly` 定义。每个刚体分别提供选层体积、碰撞凸多面体和显示表面。调用 `preview` 可取得参与转动的零件，或跨层原因、首次发生阻挡的接触角（弧度）。默认复原判定要求每个刚体回到初始位置和朝向。参见 [偏心轴与凸起碰撞示例](crates/cubex-core/tests/assembly.rs)。
+
+傀儡 1 号还支持用 `--geometry` 独立试转。程序从形状、贴纸和捆绑信息构建 20 个刚体，按三维运动路径检查阻挡。大写转单层，小写转两层。这里的半转必须指定方向，`R2` 沿 `R` 转，`R2'` 沿 `R'` 转。
+
+```sh
+cargo run -q -p cubex-twistylab --example play -- --geometry --solved R u "R'" "R2'" R2 < crates/cubex-twistylab/tests/puppet.code
+```
+
+第一步 `R` 会跨过连体块。完成 `u` 后，`R'` 和 `R2'` 起转就会碰到另一块，`R2` 能转过去。输出的接触角使用度数。模型保留外层方格的完整尺寸，收窄了内层碰撞体以预留转动空间。分享码没有实物倒角和装配间隙，接触角只适用于这个模型。
+
+## Assembly 快照与回放
+
+宿主在创建会话前调用 `assembly.snapshot("模型名@定义版本")` 保存初态。快照包含零件位姿、随动坐标系和各层停位相角。对局结束后用 `Replay::new(initial, session.events())` 收集有方向的动作、成功或受阻结果及每步复原状态。快照和回放均可用 serde_json 保存。
+
+读取时由宿主加载同版定义，调用 `assembly.restore(id, &snapshot)` 恢复局面，或调用 `replay.verify(id, &assembly)` 重放并返回会话。结果不一致时返回首个差异的事件下标，从零开始。版本标识由宿主管理，恢复检查数据结构和数值，不验证局面的可达性。参见[随动轴与受阻回放测试](crates/cubex-format/tests/layers.rs)。
+
+## pCubes 几何导入
+
+使用 `--geometry` 把支持的连体魔方和平面切割模型写入目录条目的 `definition` 字段。下列命令依次生成目录、批量检查试转和逆转、在 B1 上试转。
+
+```sh
+python3 -B tools/import_pcubes.py ../pCubes/Puzzles --geometry > catalog.json
+cargo run -q -p cubex-format --example catalog -- catalog.json
+cargo run -q -p cubex-format --example catalog -- catalog.json Cubic/Bandaged/Bandaged-2/B1.xml R U "U'"
+```
+
+批量检查区分机械回到初态和满足复原规则。Masterdoderhombus Truncated 的银色（#AAAAAA）、Diametric Hexahedron Pocket 的橙色（#FF6000）、Evil Umbrella 的白色（#FFFFFF）在初态就各自朝向多个方向。这三个 XML 均使用默认同色同向规则，因此初态也会报未复原。检查器会列出冲突颜色。
+
+Axis of Insanity、Matrioshka 2、Tower Cube 和 Hexacle Cube 也有初态同色多向的情况。Curse 则相反，忽略含隐藏边的面后，12 种颜色各只有一个参与判定的面。检查器会报告每种颜色仅属于一个刚性零件且方向判定恒成立的模型，并跳过无效的打乱搜索。
+
+若正向首步都保持复原，检查器会尝试双向动作，最多搜索 4 步、5000 次尝试，并验证逆转。例如 Jet Diamond 的前三步可打乱，后三步回到初态。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other forms/Platonic solids/Octahedron/Face Turning/Jet Diamond.xml" A0L0 "A2L0'" A1L0 "A1L0'" A2L0 "A0L0'"
+```
+
+B1 的右层被连体块卡住，随后上层可以转动并转回。高阶模型可用 `2R` 选右起第二层，`Rw` 选右侧两层，`3Rw` 选右侧三层，`2-3R` 同时选右起第二、三层。选层跨过连体块时需要显式选择更宽的范围。
+
+导入器静态解析标准三轴模板中的 `ParseTxt` 长方体和外壳自动补齐规则。额外切割、隐藏或其他自定义操作会在这类条目中留下 `geometry_skip`。原版操作宏不参与试转。坐标以小块边长为单位，从 pCubes 的 (x, y, z) 转为 (x, z, -y)。
+
+平面切割模型支持多个凸 `Part`，也可以从相邻的 `Figures` 目录、`Puzzles` 子目录或当前拼图所在目录读取 XML 模板。解析相对路径后，模板必须位于 `Figures` 或 `Puzzles` 内。`LoadFrom` 支持用表达式传入尺寸、偏移和颜色等参数，每次加载都会在展开模板前重新求值。导入器解析数值赋值、数组、四则运算、幂、常用数学函数、有限的 `for` 循环和 `if not VarExists` 默认值。脚本声明有步数上限，几何脚本包含文件限定在 `Figures/Scripts` 下。源坐标保留原始长度单位，方向转换同上。`Color="-1"` 表示没有贴纸的裸面，用于鬼魔方和曲线直升机等先建素体再切割着色的模型；`palette` 存放按贴纸编号排列的 RGB 十六进制字符串。
+
+支持固定轴、偏心轴、随动轴、逐层转角、固定层、联动层和按顺序执行的 `SplitByAxes`、`Split`、`Cut`，建模过程中可以用 `RemoveGrayParts` 去掉可见的无贴纸块。导入器按顺序展开 `Figure` 内的 `Macro` 和 `ExecMacro`，参数在重复执行前绑定一次，嵌套深度和总步数受限。纹理及不支持的脚本会留下 `geometry_skip`。导入器按 XML 的 `Procedures CheckSolved` 选择复原规则，省略时采用 pCubes 默认的同色同向判定。
+
+`Cylinder` 和 `Circle` 沿用 pCubes 的 64 等分。圆柱由 `base`、`top` 和 `radius` 定位，`sticker` 指定侧面颜色，`caps` 按底面、顶面排列。圆片使用 `base` 指向 `center` 的方向作为法线，切割后仍为单面，厚度为零。
+
+`Face` 的 `InvisibleEdges` 按顶点顺序转换成每个面的 `hidden_edges` 数组。编号从 0 开始，表示从该顶点到下一顶点的边。隐藏边保留面色和拾取区域，同色同向和共面计数忽略含隐藏边的面。切割的 `hide_rim` 按负侧、正侧排列，支持布尔值控制整圈或用整数按位隐藏边。每一侧从源面顺序中第一条截线的反向边开始编号，并同步更新相邻面。
+
+平面切割模型按 XML 顺序从零编号转轴，每根轴从负端到正端依次给层编号。`A0L1` 对应第 0 根轴第 1 层，按该层声明角度的负值转动，后缀 `'` 反向。下面的 Skewb 示例生成 14 块，沿两根轴分别转动 120° 后逆序复原。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb.xml" A0L1 A1L1 "A1L1'" "A0L1'"
+```
+
+带有 `JumbleAngle` 或 `AvailableAngles` 的模型还可以用 `~` 沿负方向走到下一个合法停位，用 `~'` 沿正方向走。若原始步长是整圈，普通记号直接走到下一个停位。以下示例在直升机魔方上先绕第 3 根轴转约 −70.53°，再绕第 0 根轴转 180°，最后逆序复原。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Edge Turning/Helicopter cube/Helicopter cube.xml" A3L1~ "A0L1'" A0L1 "A3L1~'"
+```
+
+## Cubex 几何定义
+
+独立的 `definition` JSON 也可以交给 `cubex_format::load`。版本 1 的 `parts` 为刚体列表，每个刚体用 `surface` 指定一组长方体或凸多面体，可分别提供 `logical` 和 `collision` 覆盖默认选层体积和碰撞体。每个长方体用 `min`、`max` 表示两个对角，`stickers` 按 +X、−X、+Y、−Y、+Z、−Z 排列，裸面填 null。`turns` 中每项指定轴 `axis`、轴上一点 `pivot`（默认原点）、沿单位轴的选层区间 `min` 到 `max` 和记号到右手有向角度的映射 `degrees`。
+
+凸多面体用 `vertices` 列出坐标，`faces` 为每个面沿边界排列的顶点下标，从零开始。`stickers` 按面顺序给出，可省略。加载时检查封闭性、平面性和凸性，自动将法线朝外。转层范围的 `min` 或 `max` 填 `null` 表示这一侧无界。
+
+在只有一个实体的 `surface` 上可以添加 `cuts`，每次切割作用于此前保留的所有块。平面由 `normal` 和 `point`（默认原点）确定。`keep` 默认为 `both`，也可用 `positive` 保留法线指向的一侧，或用 `negative` 保留另一侧。切割的 `stickers` 按负侧、正侧分别设置新截面的贴纸，默认裸面。相切不产生新面。`remove_bare: true` 会在所有切割结束后移除无贴纸块。每块独立转动，切割前的实体不能同时指定 `logical`、`collision` 或 `unmarked_axis`。
+
+[四面体示例](crates/cubex-format/tests/cuts.rs) 演示了斜切、截面着色和绕体对角线转动。运行 `python3 -B -m unittest discover -s tools` 检查迁移器。
+
+需要自动扩层的模型使用 `axes` 和 `selections`，与严格选层的 `turns` 二选一。[分层示例](crates/cubex-format/tests/layers.rs) 展示了这组字段的用法。
+
+- 每根轴用 `normal` 和可选的 `pivot` 定位。`distances` 是相对轴心沿单位轴的切面距离，按升序列出。`stops` 按层列出相对初始位置的绝对停位角度，每层包含 0°，空数组表示固定层。
+- `connected` 中的每组层号会联动。转动前，内核按当前刚体跨越的切面和联动组反复扩层，直到选层稳定。选中固定层或整根轴的全部层时会拒绝转动。
+- 选中 `follow_layer` 或带动 `follow_part` 指定的刚体时，整套轴跟着转，未移动的层在新坐标系里反向计角。刚体序号从 0 开始，按切割和移除裸块后的顺序确定。
+- `selections` 把记号映射到轴号 `axis` 和初选层号数组 `layers`。用 `degrees` 指定有向角度，或用 `steps` 指定一圈内沿正负方向走过的共同停位数。`Assembly::plan` 给出通过碰撞检查后的实际转轴、轴心、弧度、层号和刚体序号。
+
+## 按顺序建模
+
+版本 1 定义可用顶层 `builder` 指令数组代替 `parts`。加载器按顺序执行指令，将成品交给 `Assembly`。下面的例子先把方块沿 X 轴分成两层，隐藏左层，转动右层后偏心切一刀。撤销转动会让两个新块一起转回，保留截面贴纸，最终得到三块。
+
+```json
+{
+  "version": 1,
+  "builder": [
+    {"add":{"min":[-1,-1,-1],"max":[1,1,1],"stickers":[0,1,2,3,4,5]}},
+    "split_by_axes",
+    {"hide_layers":{"axis":0,"layers":[0]}},
+    {"turn":{"axis":0,"layers":[1],"degrees":90}},
+    {"cut":{"normal":[0,1,0],"point":[0,0.25,0],"stickers":[6,7]}},
+    {"undo":1},
+    "show_all"
+  ],
+  "axes":[{"normal":[1,0,0],"distances":[0],"stops":[[0,90,180,270],[0,90,180,270]]}],
+  "selections":{"R":{"axis":0,"layers":[1],"degrees":90}}
+}
+```
+
+- `add` 接受长方体或凸多面体。`cut` 沿用静态切割的参数。`cut_axis` 用 `axis` 和 `plane` 引用当前轴系的切面，两者从零编号。`split_by_axes` 按轴顺序分割。
+- `hide_all`、`show_all`、`invert_visibility` 改变可见性。`hide_negative` 隐藏完全处于指定平面负侧的块。`hide_layers` 默认要求整块落在选层内，设 `any` 为 true 时只需部分层匹配。`hide_containing`、`remove_containing` 接受点坐标数组，命中任意一点即可。位于公共边界上的点会选中相邻两块。
+- 切割、`remove_visible` 和 `remove_bare` 只作用于可见块。隐藏块跟随转层，完工时仍隐藏的块保留选层体积和碰撞体。
+- `turn` 使用层号、联动关系和合法停位，建模过程允许未完成的材料相互穿过。`undo` 只撤销转层。`rotate` 用 `normal`、`pivot` 和 `degrees` 旋转整体，`translate` 用位移向量平移整体，两者同时移动轴系。导入的宏用 `snap` 对齐最近共同停位，固定层不动，`undo_up_to` 最多撤销已有的转层记录。
+- Rust 中通过 `cubex_core::assembly::Builder` 建模，`visible()` 可查看中间几何，`finish()` 返回成品刚体和转轴。桌面端可直接用 `cubex_format::load` 或 `Definition::build` 得到 `Assembly`。构造过程不会写入玩家的 `Session` 事件。
+
+## 复原判定
+
+定义顶层可设置 `solved`，也可用 `Assembly::with_solved_rule` 指定。每次尝试后，`Session` 都把当前判定记入事件的 `solved` 字段。批量检查另用 `Assembly::is_home()` 验证刚体、转轴坐标系和停位角度全部回到初始状态。对于有特殊目标的谜题，初始状态也可能未满足目标。
+
+| `solved` 的 JSON 值 | 达成目标的条件 |
+| --- | --- |
+| `"strict"`（默认） | 所有刚体的位置和朝向回到初始值 |
+| `"rigid"` | 所有刚体相对位置和朝向复原，允许整颗魔方一起转动和移动 |
+| `"color_directions"` | 同色贴纸的法线方向一致 |
+| `"color_axes"` | 同色贴纸的法线平行，允许反向 |
+| `{"plane_count":6}` | 所有贴纸恰好落在 6 个有向平面上，适用于镜面魔方。平行但高度不同的平面分开计数 |
+| `{"directions_or_plane_count":6}` | 同色同向，或贴纸所在的有向平面数等于 6 |
+| `"monochrome_planes"` | 每个有向平面上的贴纸只有一种颜色 |
+| `"distinct_colors"` | 每个有向平面上的贴纸颜色互不重复 |
+| `"pattern"` | 按随动轴坐标系比对初始贴纸的顶点平均位置、法线和颜色，允许外观相同的块互换 |
+| `"color_pattern"` | 按 `pattern` 比对，允许对全部贴纸作一次统一的颜色置换 |
+
+前两种可在刚体上用 `unmarked_axis` 忽略沿指定初始轴的自转。`rigid` 需要至少一个有方向标记的刚体作参照。其他规则只读 `surface` 的贴纸，忽略裸面。图案规则不比较贴纸轮廓或贴图的旋转角，同位置、同法线的多张贴纸按颜色和数量比较，允许换色时仍要求全局映射一致。
+
+导入 `CheckSavedStates` 时支持在几何生成完毕后用 `SaveSolvedState` 保存一个图案，映射到 `color_pattern`。保存后可整体旋转或平移模型及其参考轴。多套不同目标或保存后重新切割的模型超出此导入范围。下列命令分别演示镜面外形与四色图案，两次跨轴转动按相反顺序撤回后均显示 `solved = true`。
+
+```sh
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb Bump.xml" A0L1 A1L1 "A1L1'" "A0L1'"
+cargo run -q -p cubex-format --example catalog -- catalog.json "Other cubes/Vertex Turning/Skewb/Skewb-F (4 colors closed).xml" A0L1 A1L1 "A1L1'" "A0L1'"
+```
