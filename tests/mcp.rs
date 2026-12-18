@@ -207,7 +207,14 @@ fn mcp_exposes_shared_tools_and_live_board() {
             .any(|item| item["type"] == "image")
     );
     let shared = runtime.shared().unwrap();
-    let pending = shared.lock().unwrap().poll_ui_board().unwrap();
+    call_tool(port, "twist", json!({"axis":"A","region":1,"degrees":90}));
+    let (turn, pending) = shared.lock().unwrap().poll_ui_turn().unwrap();
+    assert_eq!(turn.as_deref(), Some("R'"));
+    let (turn, next) = shared.lock().unwrap().poll_ui_turn().unwrap();
+    assert_eq!(turn.as_deref(), Some("R"));
+    assert!(!next.is_solved());
+    call_tool(port, "twist", json!({"axis":"A","region":1,"degrees":-90}));
+    assert!(shared.lock().unwrap().poll_ui_board().unwrap().is_solved());
     assert!(pending.is_solved());
     assert!(runtime.error().is_none());
 

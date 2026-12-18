@@ -163,6 +163,13 @@ impl Table {
         })
     }
 
+    pub(crate) fn last_turn(&self) -> Option<&str> {
+        self.session
+            .events()
+            .last()
+            .map(|event| event.action.as_str())
+    }
+
     pub fn board(&self) -> &Board {
         self.session.puzzle()
     }

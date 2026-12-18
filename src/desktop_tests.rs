@@ -608,3 +608,21 @@ fn large_scramble_timing() {
     );
     assert!(!app.session.is_solved());
 }
+
+#[test]
+fn mcp_turns_preview_then_land_without_echoing_to_server() {
+    let mut app = Cubex::default();
+    for (name, solved) in [("R", false), ("R'", true)] {
+        let target = app.session.puzzle().attempt(&name.to_owned()).unwrap();
+        app.animate_mcp_turn(Some(name), target, 0.);
+        let duration = app.animation.as_ref().unwrap().duration;
+        app.tick(duration / 2.);
+        let angle = app.preview.as_ref().unwrap().1.to_degrees();
+        assert!((angle.abs() - 45.).abs() < 1e-6);
+        assert_ne!(app.session.is_solved(), solved);
+        app.tick(duration);
+        assert_eq!(app.session.is_solved(), solved);
+        assert!(app.preview.is_none() && app.mcp_target.is_none());
+        assert!(!app.mcp_dirty);
+    }
+}

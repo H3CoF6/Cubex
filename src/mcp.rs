@@ -81,7 +81,7 @@ pub struct McpState {
     cube: usize,
     puzzle: String,
     size: u32,
-    pending_ui: Option<Board>,
+    pending_ui: std::collections::VecDeque<(Option<String>, Board)>,
 }
 
 impl McpState {
@@ -98,7 +98,7 @@ impl McpState {
             cube: init.cube,
             puzzle: init.puzzle,
             size: IMAGE_SIZE,
-            pending_ui: None,
+            pending_ui: Default::default(),
         })
     }
 
@@ -121,7 +121,13 @@ impl McpState {
     /// Take the latest board produced by an external tool call, if any. The
     /// UI applies it on its next frame.
     pub fn poll_ui_board(&mut self) -> Option<Board> {
-        self.pending_ui.take()
+        let (_, latest) = self.pending_ui.pop_back()?;
+        self.pending_ui.clear();
+        Some(latest)
+    }
+
+    pub fn poll_ui_turn(&mut self) -> Option<(Option<String>, Board)> {
+        self.pending_ui.pop_front()
     }
 
     /// Mirror a locally changed simulator board into the MCP observation table.
@@ -140,10 +146,10 @@ impl McpState {
             }
             self.cube = cube;
             self.puzzle = puzzle.to_owned();
-            self.pending_ui = None;
+            self.pending_ui.clear();
         } else {
             self.toolbox.sync_board(board);
-            self.pending_ui = None;
+            self.pending_ui.clear();
         }
         Ok(())
     }
@@ -157,7 +163,16 @@ impl McpState {
         action.insert("op".into(), Value::String(name.to_owned()));
         let response = self.toolbox.apply(&action);
         if response.changed {
-            self.pending_ui = Some(self.toolbox.board().clone());
+            // If the desktop fell behind, snap to this board and animate
+            // subsequent turns from there. Keep snapshot memory bounded.
+            let turn = if self.pending_ui.len() >= 32 {
+                self.pending_ui.clear();
+                None
+            } else {
+                self.toolbox.table().last_turn().map(str::to_owned)
+            };
+            self.pending_ui
+                .push_back((turn, self.toolbox.board().clone()));
         }
         response
     }

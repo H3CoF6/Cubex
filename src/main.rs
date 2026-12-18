@@ -443,6 +443,7 @@ pub struct Cubex {
     pub settings: SettingsState,
     pub mcp_server: McpRuntime,
     pub mcp_dirty: bool,
+    mcp_target: Option<Board>,
 }
 
 impl Default for Cubex {
@@ -474,6 +475,7 @@ impl Default for Cubex {
             settings: SettingsState::load(),
             mcp_server: McpRuntime::new(),
             mcp_dirty: false,
+            mcp_target: None,
         }
     }
 }
@@ -552,7 +554,10 @@ impl Scramble {
                 }
                 if let Some(snapshot) = snapshot {
                     let name = &session.events()[step].action;
-                    let path = snapshot.puzzle().plan(name).expect("accepted scramble step");
+                    let path = snapshot
+                        .puzzle()
+                        .plan(name)
+                        .expect("accepted scramble step");
                     if tx.send((snapshot, Some(path))).is_err() {
                         return;
                     }
@@ -578,6 +583,7 @@ impl Cubex {
         self.preview = None;
         self.animation = None;
         self.queue.clear();
+        self.mcp_target = None;
         self.scramble_job = None;
         self.scramble_moves.clear();
         self.user_moves.clear();
@@ -767,6 +773,12 @@ impl Cubex {
             if elapsed >= anim.duration + anim.rebound {
                 let anim = self.animation.take().unwrap();
                 self.preview = None;
+                // MCP already committed this turn. Never echo an intermediate
+                // board back to a server that may be several turns ahead.
+                if let Some(board) = self.mcp_target.take() {
+                    self.session = Session::new(board);
+                    return;
+                }
                 if anim.turn.contact.is_some() && anim.target == 0. {
                     self.session.play(anim.turn.name.clone());
                 }
@@ -828,6 +840,24 @@ impl Cubex {
         self.settings.mcp_notice = save_mcp_config(&self.settings.mcp).err();
     }
 
+    fn animate_mcp_turn(&mut self, name: Option<&str>, board: Board, now: f64) {
+        self.preview = None;
+        self.animation = None;
+        self.drag = None;
+        self.queue.clear();
+        self.blocked = None;
+        if !self.mcp_dirty
+            && let Some(name) = name
+            && let Ok(path) = self.session.puzzle().plan(name)
+        {
+            self.start_animation(path, 0., now, true);
+            self.mcp_target = Some(board);
+        } else {
+            self.session = Session::new(board);
+        }
+        self.mcp_dirty = false;
+    }
+
     /// Start/restart/stop the embedded MCP server from Settings, then mirror
     /// live board changes in both directions between the UI session and MCP.
     fn sync_mcp(&mut self, ctx: &egui::Context) {
@@ -863,14 +893,11 @@ impl Cubex {
                     );
                     self.mcp_dirty = false;
                 } else {
-                    if let Some(board) = state.poll_ui_board() {
-                        self.session = Session::new(board);
-                        self.preview = None;
-                        self.animation = None;
-                        self.drag = None;
-                        self.queue.clear();
-                        self.blocked = None;
-                        self.mcp_dirty = false;
+                    if self.phase != Phase::Scrambling
+                        && self.mcp_target.is_none()
+                        && let Some((name, board)) = state.poll_ui_turn()
+                    {
+                        self.animate_mcp_turn(name.as_deref(), board, ctx.input(|i| i.time));
                     }
                     if self.mcp_dirty {
                         let _ = state.sync_from_ui(
