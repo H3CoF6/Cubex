@@ -18,6 +18,7 @@ pub enum Icon {
     Edit,
     Upload,
     Check,
+    Close,
 }
 
 const MOON: &[(f32, f32)] = &[
@@ -184,5 +185,9 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
             line(&[(-0.8, 0.2), (-0.8, 0.82), (0.8, 0.82), (0.8, 0.2)]);
         }
         Icon::Check => line(&[(-0.65, 0.05), (-0.2, 0.5), (0.68, -0.5)]),
+        Icon::Close => {
+            line(&[(-0.55, -0.55), (0.55, 0.55)]);
+            line(&[(-0.55, 0.55), (0.55, -0.55)]);
+        }
     }
 }
