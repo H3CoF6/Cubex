@@ -22,7 +22,10 @@ def integer(value):
 
 def _to_int(value):
     if isinstance(value, str):
-        raise Unsupported("expected number")
+        try:
+            value = float(value.strip())
+        except ValueError:
+            raise Unsupported("expected number")
     if isinstance(value, bool):
         return int(value)
     if float(value).is_integer():
@@ -132,6 +135,25 @@ BUILTINS = {
     "datetostr", "strtodate", "timetostr", "strtotime", "formatdatetime",
     "dayofweek", "incmonth", "decodedate", "decodetime", "encodedate", "encodetime",
 }
+
+
+def unescape_expression(text):
+    # pCubes XML attributes encode a quoted semicolon sequence as '';...''.
+    return re.sub(r"'';([^']*)''", lambda m: "';" + m.group(1) + "'", text)
+
+
+def has_statement_semicolon(text):
+    quote = None
+    for ch in text:
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == ";":
+            return True
+    return False
 
 
 def tokenize(text):
@@ -253,6 +275,9 @@ class Parser:
             if stmt is not None:
                 stmts.append(stmt)
             if self.peek()[1] == ";":
+                self.i += 1
+            elif self.peek()[1] == ")":
+                # Some shipped puzzles contain an unmatched closing parenthesis.
                 self.i += 1
             elif self.peek()[0] is not None and self.peek()[1] not in stops:
                 # A statement can end without a semicolon before block end only.
@@ -574,14 +599,32 @@ class Environment:
         return self.include(path)
 
     def value(self, text):
-        # pCubes XML attributes use '';'' to embed a quote-semicolon-quote
-        # sequence: the XML loader decodes doubled quotes before evaluating.
-        text = text.replace("'';''", "';'")
+        text = unescape_expression(text)
         if not text.strip():
             # CalcExpression returns its default (zero) for an empty expression.
             return 0.
+        if has_statement_semicolon(text):
+            # CalcExpression runs "Result := <text>" as a script statement list.
+            sentinel = object()
+            saved = self.values.get("__calc_result", sentinel)
+            self.values["__calc_result"] = 0.
+            try:
+                parser = Parser(self, "__calc_result := " + text)
+                for stmt in parser.parse_program():
+                    try:
+                        self.exec(stmt)
+                    except Unsupported:
+                        break
+                return self.values.get("__calc_result", 0.)
+            finally:
+                if saved is sentinel:
+                    self.values.pop("__calc_result", None)
+                else:
+                    self.values["__calc_result"] = saved
         parser = Parser(self, text)
         expr = parser.parse_expr()
+        while parser.peek()[1] == ")":
+            parser.take()
         if parser.peek()[0] is not None:
             raise Unsupported(f"unexpected token {parser.peek()[1]!r}")
         return self.eval(expr)
@@ -980,7 +1023,21 @@ class Environment:
             self.values.pop(key, None)
             return True
         if name == "callglobal":
-            raise Unsupported("unsupported CallGlobal")
+            # pCubes only supplies CallGlobal callbacks through optional puzzle
+            # classes. The public source has no callback, so texture and
+            # tenon/groove helpers have no effect on geometry or legality.
+            if not args:
+                raise Unsupported("CallGlobal needs a function name")
+            fn = str(self.eval(args[0])).strip().lower()
+            for arg in args[1:]:
+                self.eval(arg)
+            if fn in ("getvisiblepartcontaining", "findfacebynorm"):
+                return -1
+            if fn in ("gettexture", "getcolor"):
+                return ""
+            if fn in ("settexture", "settenon", "setgroove"):
+                return True
+            raise Unsupported(f"unsupported CallGlobal {fn}")
         if name in ("now", "date", "time", "gettickcount"):
             return 0
         if name in ("datetostr", "strtodate", "timetostr", "strtotime", "formatdatetime",

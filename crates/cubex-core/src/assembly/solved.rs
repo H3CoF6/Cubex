@@ -29,6 +29,16 @@ pub enum SolvedRule {
     Pattern,
     /// As for Pattern, allowing one global permutation of colors.
     ColorPattern,
+    /// Matches any state recorded by SaveSolvedState during construction.
+    SavedPatterns,
+    /// Colored faces of different parts that share an edge must match.
+    AdjoiningSameColors,
+    /// Sudoku cube: equal colors cannot share a row or column on a face plane.
+    RowsColsDistinct,
+    /// Sudoku cube: also rejects equal colors on face diagonals.
+    RowsColsDiagDistinct,
+    /// pCubes CheckSavedStates with no saved state never matches.
+    Never,
 }
 
 #[derive(Clone, Copy)]
@@ -59,11 +69,18 @@ impl Sticker {
     }
 }
 
+#[derive(Clone)]
+struct SavedPattern {
+    stickers: Arc<[Sticker]>,
+    overlapping: bool,
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Goal {
     pub(super) rule: SolvedRule,
     stickers: Arc<[Sticker]>,
     overlapping: bool,
+    saved: Vec<SavedPattern>,
 }
 
 impl Assembly {
@@ -87,7 +104,7 @@ impl Assembly {
         for (part, body) in self.parts.iter().enumerate() {
             for face in body.surface.iter().flat_map(|s| &s.0) {
                 if !face.hidden_edges.is_empty()
-                    && !matches!(rule, DistinctColors | Pattern | ColorPattern)
+                    && !matches!(rule, DistinctColors | Pattern | ColorPattern | SavedPatterns | AdjoiningSameColors | RowsColsDistinct | RowsColsDiagDistinct)
                 {
                     continue;
                 }
@@ -132,7 +149,58 @@ impl Assembly {
             rule,
             stickers: stickers.into(),
             overlapping,
+            saved: Vec::new(),
         };
+        Ok(self)
+    }
+
+    /// Install construction-time patterns for the SavedPatterns goal.
+    /// Each entry stores center, normal and palette index in home coordinates.
+    pub fn with_saved_states(
+        mut self,
+        states: Vec<Vec<(V, V, usize)>>,
+    ) -> Result<Self, &'static str> {
+        if self.goal.rule != SolvedRule::SavedPatterns || states.is_empty() {
+            return Err("invalid saved solved states");
+        }
+        let mut saved = Vec::with_capacity(states.len());
+        for state in states {
+            if state.is_empty() {
+                return Err("empty saved solved state");
+            }
+            let mut stickers: Vec<Sticker> = state
+                .into_iter()
+                .map(|(center, normal, color)| Sticker {
+                    part: 0,
+                    center,
+                    normal,
+                    color,
+                })
+                .collect();
+            if stickers
+                .iter()
+                .any(|s| !s.center.is_finite() || !s.normal.is_normalized())
+            {
+                return Err("invalid saved sticker geometry");
+            }
+            stickers.sort_by(|a, b| a.center.x.total_cmp(&b.center.x));
+            let mut overlapping = false;
+            for (i, s) in stickers.iter().enumerate() {
+                if stickers[i + 1..]
+                    .iter()
+                    .take_while(|t| t.center.x <= s.center.x + NEAR)
+                    .any(|t| s.same_slot(*t))
+                {
+                    overlapping = true;
+                    break;
+                }
+            }
+            saved.push(SavedPattern {
+                stickers: stickers.into(),
+                overlapping,
+            });
+        }
+        self.goal.saved = saved;
         Ok(self)
     }
 
@@ -156,6 +224,15 @@ impl Assembly {
             DistinctColors => self.plane_colors(true),
             Pattern => self.pattern(false),
             ColorPattern => self.pattern(true),
+            SavedPatterns => self
+                .goal
+                .saved
+                .iter()
+                .any(|p| self.match_pattern(&p.stickers, p.overlapping, true)),
+            AdjoiningSameColors => self.adjoining_same_colors(),
+            RowsColsDistinct => self.rows_cols_distinct(false),
+            RowsColsDiagDistinct => self.rows_cols_distinct(true),
+            Never => false,
         }
     }
 
@@ -193,6 +270,129 @@ impl Assembly {
             SolvedRule::ColorAxes => self.direction_conflict(true),
             _ => None,
         }
+    }
+
+    fn adjoining_same_colors(&self) -> bool {
+        let faces: Vec<(usize, usize, Option<usize>, Vec<V>)> = self
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, body)| {
+                let pose = self.poses[part];
+                body.surface.iter().flat_map(move |solid| {
+                    solid.0.iter().filter_map(move |face| {
+                        face.sticker.map(|color| {
+                            (
+                                part,
+                                color,
+                                Some(face.sticker.unwrap()),
+                                face.vertices
+                                    .iter()
+                                    .map(|&v| pose.apply(v))
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                    })
+                })
+            })
+            .collect();
+        for (i, (part1, color1, _, vs1)) in faces.iter().enumerate() {
+            for (part2, color2, _, vs2) in &faces[i + 1..] {
+                if part1 == part2 || color1 == color2 {
+                    continue;
+                }
+                for (a, &p1) in vs1.iter().enumerate() {
+                    let p1next = vs1[(a + 1) % vs1.len()];
+                    for (b, &p2) in vs2.iter().enumerate() {
+                        if !near(p1, p2) {
+                            continue;
+                        }
+                        let p2prev = vs2[(b + vs2.len() - 1) % vs2.len()];
+                        if near(p1next, p2prev) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn part_coords(&self) -> Vec<Option<[Option<usize>; 3]>> {
+        let Some(rules) = &self.rules else {
+            return vec![None; self.parts.len()];
+        };
+        let axes: Vec<_> = rules.axes.iter().take(3).collect();
+        if axes.len() < 3 {
+            return vec![None; self.parts.len()];
+        }
+        let mut result = Vec::with_capacity(self.parts.len());
+        for (part, pose) in self.parts.iter().zip(&self.poses) {
+            let mut coords = [None; 3];
+            let mut valid = true;
+            for (index, axis) in axes.iter().enumerate() {
+                let normal = self.frame.rotation * axis.normal;
+                let pivot = self.frame.apply(axis.pivot);
+                let (lo, hi) = super::layers::projection(
+                    &part.logical,
+                    *pose,
+                    normal,
+                    pivot,
+                );
+                let span = axis.span(lo, hi);
+                if span.start() == span.end() {
+                    coords[index] = Some(*span.start());
+                } else {
+                    valid = false;
+                }
+            }
+            result.push(valid.then_some(coords));
+        }
+        result
+    }
+
+    fn rows_cols_distinct(&self, diagonal: bool) -> bool {
+        let coords = self.part_coords();
+        let stickers: Vec<_> = self
+            .goal
+            .stickers
+            .iter()
+            .map(|s| s.moved(self.poses[s.part]))
+            .collect();
+        for (i, a) in stickers.iter().enumerate() {
+            let Some(ca) = coords.get(a.part).copied().flatten() else {
+                continue;
+            };
+            for b in &stickers[i + 1..] {
+                if a.part == b.part || a.color != b.color || !a.same_plane(*b) {
+                    continue;
+                }
+                let Some(cb) = coords.get(b.part).copied().flatten() else {
+                    continue;
+                };
+                for (i0, i1, i2) in [(0usize, 1usize, 2usize), (1, 2, 0), (2, 0, 1)] {
+                    let (Some(a0), Some(a1), Some(a2)) = (ca[i0], ca[i1], ca[i2]) else {
+                        continue;
+                    };
+                    let (Some(b0), Some(b1), Some(b2)) = (cb[i0], cb[i1], cb[i2]) else {
+                        continue;
+                    };
+                    if a0 != b0 {
+                        continue;
+                    }
+                    let same = a1 == b1
+                        || a2 == b2
+                        || (diagonal
+                            && ((a1 == a2 && b1 == b2)
+                                || (a1 + a2 == 3 && b1 + b2 == 3 && a1 == 3 - a2
+                                    && b1 == 3 - b2)));
+                    if same {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn direction_conflict(&self, opposite: bool) -> Option<usize> {
@@ -241,8 +441,7 @@ impl Assembly {
 
     // Coincident stickers have no stable ordering. Compare each color's
     // multiset of occupied slots, retaining repeated occurrences.
-    fn overlapping_pattern(&self, recolor: bool) -> bool {
-        let home = &self.goal.stickers;
+    fn overlapping_pattern(&self, home: &[Sticker], recolor: bool) -> bool {
         let inverse = self.frame.rotation.conjugate();
         let slots = |stickers: &[Sticker]| {
             let mut result = BTreeMap::<usize, Vec<usize>>::new();
@@ -272,14 +471,27 @@ impl Assembly {
                 s
             })
             .collect();
+        if moved.len() != home.len() {
+            return false;
+        }
         slots(home) == slots(&moved)
     }
 
     fn pattern(&self, recolor: bool) -> bool {
-        if self.goal.overlapping {
-            return self.overlapping_pattern(recolor);
+        self.match_pattern(&self.goal.stickers, self.goal.overlapping, recolor)
+    }
+
+    fn match_pattern(&self, home: &[Sticker], overlapping: bool, recolor: bool) -> bool {
+        let debug = std::env::var_os("CUBEX_DEBUG_SAVED").is_some();
+        if overlapping {
+            return self.overlapping_pattern(home, recolor);
         }
-        let home = &self.goal.stickers;
+        if self.stickers().count() != home.len() {
+            if debug {
+                eprintln!("pattern count {} vs {}", self.stickers().count(), home.len());
+            }
+            return false;
+        }
         let mut used = vec![false; home.len()];
         let mut colors = BTreeMap::new();
         let inverse = self.frame.rotation.conjugate();
@@ -294,6 +506,9 @@ impl Assembly {
                 .take_while(|(_, t)| t.center.x <= s.center.x + NEAR)
                 .find(|(i, t)| !used[*i] && s.same_slot(**t))
             else {
+                if debug {
+                    eprintln!("pattern miss at center {:?} normal {:?} color {}", s.center, s.normal, s.color);
+                }
                 return false;
             };
             used[index] = true;
@@ -305,6 +520,9 @@ impl Assembly {
                 s.color
             };
             if expected != target.color {
+                if debug {
+                    eprintln!("pattern color miss {} vs {}", expected, target.color);
+                }
                 return false;
             }
         }

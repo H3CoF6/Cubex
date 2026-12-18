@@ -13,7 +13,7 @@ pub enum Keep {
 }
 
 struct Piece {
-    solid: Solid,
+    solids: Vec<Solid>,
     visible: bool,
 }
 
@@ -32,6 +32,7 @@ pub struct Builder {
     axes: Vec<Axis>,
     phases: Vec<Vec<f64>>,
     history: Vec<Turn>,
+    saved: Vec<Vec<(V, V, usize)>>,
 }
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
@@ -44,7 +45,7 @@ fn unit(v: V) -> Result<V> {
 
 fn span(axis: &Axis, piece: &Piece) -> RangeInclusive<usize> {
     let (lo, hi) = layers::projection(
-        std::slice::from_ref(&piece.solid),
+        &piece.solids,
         Pose::HOME,
         axis.normal,
         axis.pivot,
@@ -66,24 +67,37 @@ impl Builder {
     }
 
     pub fn add(&mut self, solid: Solid) -> Result {
-        if matches!(solid.0.len(), 0 | 2 | 3)
-            || solid.0.iter().any(|f| {
-                f.vertices.len() < 3
-                    || !f.normal.is_normalized()
-                    || f.vertices.iter().any(|v| !v.is_finite())
+        self.add_many(vec![solid])
+    }
+
+    /// Add one rigid part made of several convex components. The components
+    /// move, hide and cut together as a single logical piece.
+    pub fn add_many(&mut self, solids: Vec<Solid>) -> Result {
+        if solids.is_empty()
+            || solids.iter().any(|solid| {
+                solid.0.is_empty()
+                    || (!solid.1 && matches!(solid.0.len(), 2 | 3))
+                    || solid.0.iter().any(|f| {
+                        f.vertices.len() < 3
+                            || !f.normal.is_normalized()
+                            || f.vertices.iter().any(|v| !v.is_finite())
+                    })
             })
         {
             return Err("invalid construction solid");
         }
         self.pieces.push(Piece {
-            solid,
+            solids,
             visible: true,
         });
         Ok(())
     }
 
     pub fn visible(&self) -> impl Iterator<Item = &Solid> {
-        self.pieces.iter().filter(|p| p.visible).map(|p| &p.solid)
+        self.pieces
+            .iter()
+            .filter(|p| p.visible)
+            .flat_map(|p| p.solids.iter())
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -101,14 +115,15 @@ impl Builder {
     /// Only visible pieces can be hidden or removed by a spatial predicate.
     pub fn hide_where(&mut self, mut test: impl FnMut(&Solid) -> bool) {
         for p in &mut self.pieces {
-            if p.visible && test(&p.solid) {
+            if p.visible && p.solids.iter().any(|s| test(s)) {
                 p.visible = false;
             }
         }
     }
 
     pub fn remove_where(&mut self, mut test: impl FnMut(&Solid) -> bool) {
-        self.pieces.retain(|p| !p.visible || !test(&p.solid));
+        self.pieces
+            .retain(|p| !p.visible || !p.solids.iter().any(|s| test(s)));
     }
 
     pub fn remove_bare(&mut self) {
@@ -168,23 +183,71 @@ impl Builder {
                 result.push(p);
                 continue;
             }
-            let halves = p.solid.split(point, n);
-            let split = halves.len() == 2;
-            for (side, mut solid) in halves.into_iter().enumerate() {
-                let positive = if split {
-                    if solid.0.len() > 1 {
-                        solid.0.last_mut().unwrap().sticker = stickers[side];
+            let mut groups: [Vec<Solid>; 2] = [Vec::new(), Vec::new()];
+            let mut any_split = false;
+            for solid in p.solids {
+                if solid.1 {
+                    let [neg, pos] = solid.split_general_with(point, n, stickers, hide_rim);
+                    if neg.is_some() && pos.is_some() {
+                        any_split = true;
+                        groups[0].push(neg.unwrap());
+                        groups[1].push(pos.unwrap());
+                    } else if let Some(solid) = neg.or(pos) {
+                        let positive = (solid.center() - point).dot(n) > 0.;
+                        groups[usize::from(positive)].push(solid);
                     }
-                    if hide_rim[side] != 0 {
-                        solid.mask_rim(point, n, hide_rim[side]);
+                    continue;
+                }
+                let mut halves = solid.split(point, n);
+                if halves.len() == 2 {
+                    any_split = true;
+                    for (side, mut solid) in halves.into_iter().enumerate() {
+                        if solid.0.len() > 1 {
+                            solid.0.last_mut().unwrap().sticker = stickers[side];
+                        }
+                        if hide_rim[side] != 0 {
+                            solid.mask_rim(point, n, hide_rim[side]);
+                        }
+                        groups[side].push(solid);
                     }
-                    side == 1
                 } else {
-                    (solid.center() - point).dot(n) > 0.
-                };
+                    let solid = halves.pop().unwrap();
+                    let positive = (solid.center() - point).dot(n) > 0.;
+                    groups[usize::from(positive)].push(solid);
+                }
+            }
+            if !any_split {
+                if !groups[0].is_empty() && !groups[1].is_empty() {
+                    for (side, solids) in groups.into_iter().enumerate() {
+                        let positive = side == 1;
+                        if keep == Keep::Both || (keep == Keep::Positive) == positive {
+                            result.push(Piece {
+                                solids,
+                                visible: true,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                let positive = !groups[1].is_empty();
+                if keep == Keep::Both || (keep == Keep::Positive) == positive {
+                    let mut solids = groups[0].clone();
+                    solids.extend(groups[1].drain(..));
+                    result.push(Piece {
+                        solids,
+                        visible: true,
+                    });
+                }
+                continue;
+            }
+            for (side, solids) in groups.into_iter().enumerate() {
+                if solids.is_empty() {
+                    continue;
+                }
+                let positive = side == 1;
                 if keep == Keep::Both || (keep == Keep::Positive) == positive {
                     result.push(Piece {
-                        solid,
+                        solids,
                         visible: true,
                     });
                 }
@@ -265,7 +328,7 @@ impl Builder {
         let sign = if follow { -1. } else { 1. };
         let phase = &self.phases[axis];
         let valid = |delta| {
-            a.angle(&Motion::Exact(delta), &relative, phase, sign)
+            a.angle(&Motion::Exact(delta), &relative, phase, None, sign)
                 .is_ok()
         };
         let angle = if snap {
@@ -330,7 +393,9 @@ impl Builder {
         transform.rotate(DQuat::from_axis_angle(a.normal, angle), a.pivot);
         for p in &mut self.pieces {
             if turn.selected[span(a, p)].contains(&true) {
-                p.solid = transform.transform(&p.solid);
+                for solid in &mut p.solids {
+                    *solid = transform.transform(solid);
+                }
             }
         }
         for (&selected, phase) in turn.selected.iter().zip(&mut self.phases[turn.axis]) {
@@ -360,13 +425,38 @@ impl Builder {
             offset,
         };
         for p in &mut self.pieces {
-            p.solid = t.transform(&p.solid);
+            for solid in &mut p.solids {
+                *solid = t.transform(solid);
+            }
+        }
+        for state in &mut self.saved {
+            for (center, normal, _) in state {
+                *center = t.apply(*center);
+                *normal = t.rotation * *normal;
+            }
         }
         self.transform_axes(t);
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<(Vec<Part>, Vec<Axis>)> {
+    /// Record the visible stickers in current world coordinates. The saved
+    /// patterns stay in the final home frame of the finished puzzle.
+    pub fn save_solved_state(&mut self) {
+        let mut stickers = Vec::new();
+        for piece in &self.pieces {
+            for solid in &piece.solids {
+                for face in &solid.0 {
+                    let Some(color) = face.sticker else { continue };
+                    let center = face.vertices.iter().copied().sum::<V>()
+                        / face.vertices.len() as f64;
+                    stickers.push((center, face.normal, color));
+                }
+            }
+        }
+        self.saved.push(stickers);
+    }
+
+    pub fn finish(mut self) -> Result<(Vec<Part>, Vec<Axis>, Vec<Vec<(V, V, usize)>>)> {
         if self.pieces.is_empty() {
             return Err("empty construction");
         }
@@ -382,12 +472,12 @@ impl Builder {
             .pieces
             .into_iter()
             .map(|p| Part {
-                logical: vec![p.solid.clone()],
-                collision: vec![p.solid.clone()],
-                surface: if p.visible { vec![p.solid] } else { vec![] },
+                logical: p.solids.clone(),
+                collision: p.solids.clone(),
+                surface: if p.visible { p.solids } else { vec![] },
             })
             .collect();
-        Ok((parts, self.axes))
+        Ok((parts, self.axes, self.saved))
     }
 }
 

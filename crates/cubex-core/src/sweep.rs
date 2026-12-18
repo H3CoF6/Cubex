@@ -13,6 +13,7 @@ pub(super) struct Hull {
     points: Vec<V>,
     faces: Vec<(V, V)>,
     edges: Vec<(V, V)>,
+    general: bool,
 }
 
 impl Hull {
@@ -22,6 +23,7 @@ impl Hull {
             points: vec![],
             faces: vec![],
             edges: vec![],
+            general: s.is_general(),
         };
         for face in &s.0 {
             let vs = &face.vertices;
@@ -98,6 +100,9 @@ fn roots(events: &mut Vec<f64>, limit: f64, values: [f64; 3]) {
 /// First signed contact angle followed by penetration. Sliding and isolated
 /// tangencies are allowed. Inputs are closed convex solids and a unit axis.
 pub(super) fn contact(a: &Hull, b: &Hull, axis: V, angle: f64) -> Option<f64> {
+    if a.general || b.general {
+        return None;
+    }
     let axis = axis * angle.signum();
     let (lo, hi) = a.axial;
     let (l, h) = b.axial;

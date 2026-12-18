@@ -39,6 +39,8 @@ pub struct Snapshot {
     parts: Vec<Transform>,
     frame: Transform,
     phases: Vec<Vec<f64>>,
+    #[serde(default)]
+    winding: Vec<Vec<f64>>,
 }
 
 impl Assembly {
@@ -49,6 +51,7 @@ impl Assembly {
             parts: self.poses.iter().copied().map(Into::into).collect(),
             frame: self.frame.into(),
             phases: self.phases.clone(),
+            winding: self.winding.clone(),
         }
     }
 
@@ -62,6 +65,30 @@ impl Assembly {
             return Err("snapshot dimensions mismatch");
         }
         let frame = s.frame.pose()?;
+        let winding = if s.winding.is_empty() {
+            self.winding.iter().map(|row| vec![0.; row.len()]).collect()
+        } else {
+            if s.winding.len() != self.winding.len()
+                || s.winding
+                    .iter()
+                    .zip(&self.winding)
+                    .any(|(a, b)| a.len() != b.len() || a.iter().any(|x| !x.is_finite()))
+            {
+                return Err("invalid layer winding");
+            }
+            if let Some(rules) = &self.rules {
+                for (axis, values) in rules.axes.iter().zip(&s.winding) {
+                    for (i, &w) in values.iter().enumerate() {
+                        if let Some(Some((lo, hi))) = axis.limits.get(i) {
+                            if w < *lo - 1e-7 || w > *hi + 1e-7 {
+                                return Err("layer winding outside limits");
+                            }
+                        }
+                    }
+                }
+            }
+            s.winding.clone()
+        };
         if let Some(rules) = &self.rules {
             if !rules
                 .axes
@@ -83,6 +110,7 @@ impl Assembly {
             poses,
             frame,
             phases: s.phases.clone(),
+            winding,
             ..self.clone()
         })
     }

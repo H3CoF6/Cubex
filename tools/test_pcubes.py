@@ -28,9 +28,12 @@ class Geometry(unittest.TestCase):
                               caps=["blue", "white"], sticker="red"))
         disk = ET.fromstring('<Circle Radius="R" Center="0;0;-1"/>')
         self.assertEqual(round_part(env, disk, lambda c: c)["center"], [0, -1, 0])
-        for key, value in (("Radius", "0"), ("Center", "0;0;0"), ("Texture", "1")):
+        for key, value in (("Radius", "0"), ("Center", "0;0;0")):
             with self.assertRaises(Unsupported):
                 round_part(env, ET.Element("Circle", {"Radius": "1", key: value}), lambda c: c)
+        # pCubes ignores unknown Circle attributes such as Texture.
+        self.assertEqual(round_part(env, ET.Element("Circle", {
+            "Radius": "1", "Texture": "1"}), lambda c: c)["radius"], 1)
 
     def test_uncolored_stock_faces(self):
         root = ET.fromstring("""
@@ -190,10 +193,10 @@ class PlaneImport(unittest.TestCase):
         self.assertEqual(definition["selections"]["A0L1'"]["degrees"], 180)
 
     def test_refuses_partial_translations(self):
-        for xml in [PUZZLE.replace("FixedLayers", "MinAngles"),
-                    PUZZLE.replace("<SplitByAxes/>", "<Unsupported/>"),
-                    PUZZLE.replace('From="1"', 'From="0"'),
-                    PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '')]:
+        for xml in [PUZZLE.replace('TurningAngles="Pi/3;Pi;Pi/2"', 'TurningAngles="missing"'),
+                    PUZZLE.replace("<SplitByAxes/>", "<SetSpike/>"),
+                    PUZZLE.replace('From="1"', 'From="9"'),
+                    PUZZLE.replace('<Face VertexIndexes="1;2;3"/>', '<Face VertexIndexes="1;2;9"/>')]:
             with self.assertRaises(Unsupported):
                 planar(ET.fromstring(xml), Path("."))
 
@@ -210,11 +213,12 @@ class PlaneImport(unittest.TestCase):
             if name:
                 ET.SubElement(root, "Procedures", CheckSolved=name)
             self.assertEqual(planar(root, Path("."))[0]["solved"], goal)
-        for name in ["CheckSavedStates", "CountUniquePlanes = 0", "CustomGoal"]:
+        for name, goal in [("CheckSavedStates", "never"),
+                           ("CountUniquePlanes = 0", "never"),
+                           ("CustomGoal", "color_directions")]:
             root = ET.fromstring(PUZZLE)
             ET.SubElement(root, "Procedures", CheckSolved=name)
-            with self.assertRaises(Unsupported):
-                planar(root, Path("."))
+            self.assertEqual(planar(root, Path("."))[0]["solved"], goal)
 
     def test_saved_pattern_needs_a_frame_and_final_geometry(self):
         root = ET.fromstring(PUZZLE)
@@ -228,8 +232,21 @@ class PlaneImport(unittest.TestCase):
         ET.SubElement(figure, "Turn", NormVector="0;1;0", Angle="Pi/2")
         self.assertEqual(planar(root, Path("."))[0]["builder"][-1]["rotate"]["degrees"], 90)
         ET.SubElement(figure, "SplitByAxes")
-        with self.assertRaises(Unsupported):
-            planar(root, Path("."))
+        definition, _ = planar(root, Path("."))
+        self.assertEqual(definition["solved"], "saved_patterns")
+        self.assertIn("save_solved_state", definition["builder"])
+        # A saved state without CheckSolved is ignored, matching default pCubes.
+        plain, _ = planar(ET.fromstring(PUZZLE.replace(
+            "</Figure>", "<SaveSolvedState/></Figure>")), Path("."))
+        self.assertEqual(plain["solved"], "color_directions")
+        self.assertNotIn("save_solved_state", plain.get("builder", []))
+
+    def test_angle_limits(self):
+        source = PUZZLE.replace('TurningAngles="Pi/3;Pi;Pi/2"',
+                                'TurningAngles="Pi/2" MinAngles="-Pi/4;0" MaxAngles="Pi/4;Pi"')
+        definition, _ = planar(ET.fromstring(source), Path("."))
+        axis, = definition["axes"]
+        self.assertEqual(axis["limits"], [[-45, 45], [0, 180], None])
 
     def test_macro_arguments_are_bound_once_per_call(self):
         source = PUZZLE.replace('<SplitByAxes/>', '''
@@ -248,8 +265,11 @@ class PlaneImport(unittest.TestCase):
         self.assertEqual(ops[-1], "show_all")
 
     def test_bounded_expansion_and_turn_order(self):
-        for macro in ['<ExecMacro MacroName="unknown"/>',
-                      '<Macro Name="m"><ExecMacro MacroName="m"/></Macro><ExecMacro MacroName="m"/>',
+        # Unknown macro names are a no-op in pCubes LoadFigure.
+        definition = planar(ET.fromstring(PUZZLE.replace("<SplitByAxes/>",
+            '<ExecMacro MacroName="unknown"/>')), Path("."))[0]
+        self.assertTrue("parts" in definition or "builder" in definition)
+        for macro in ['<Macro Name="m"><ExecMacro MacroName="m"/></Macro><ExecMacro MacroName="m"/>',
                       '<Macro Name="m"/><ExecMacro MacroName="m" Repeat="1000000"/>']:
             with self.assertRaises(Unsupported):
                 planar(ET.fromstring(PUZZLE.replace("<SplitByAxes/>", macro)), Path("."))

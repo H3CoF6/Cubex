@@ -112,6 +112,7 @@ pub struct Assembly {
     goal: solved::Goal,
     rules: Option<Arc<layers::Rules>>,
     phases: Vec<Vec<f64>>,
+    winding: Vec<Vec<f64>>,
     frame: Pose,
 }
 
@@ -149,7 +150,8 @@ impl Assembly {
                 return Err("empty part");
             }
             for s in part.logical.iter().chain(&part.collision) {
-                if matches!(s.0.len(), 0 | 2 | 3)
+                if s.0.is_empty()
+                    || (!s.1 && matches!(s.0.len(), 2 | 3))
                     || s.0.iter().any(|f| {
                         f.vertices.len() < 3
                             || !f.normal.is_normalized()
@@ -168,6 +170,7 @@ impl Assembly {
             moves: Arc::default(),
             rules: None,
             phases: Vec::new(),
+            winding: Vec::new(),
             frame: Pose::HOME,
         })
     }
@@ -238,6 +241,9 @@ impl Assembly {
         for axis in &mut result.phases {
             axis.fill(0.);
         }
+        for axis in &mut result.winding {
+            axis.fill(0.);
+        }
         result
     }
 
@@ -253,6 +259,11 @@ impl Assembly {
                 .iter()
                 .flatten()
                 .all(|a| a.abs() < EPS || (a - std::f64::consts::TAU).abs() < EPS)
+            && self
+                .winding
+                .iter()
+                .flatten()
+                .all(|a| (a - (a / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs() < EPS)
     }
 
     /// Inspect a move without changing any pose. The earliest contact is
@@ -391,6 +402,7 @@ impl Puzzle for Assembly {
             for i in relative {
                 let phase = &mut next.phases[axis][i];
                 *phase = (*phase + delta).rem_euclid(std::f64::consts::TAU);
+                next.winding[axis][i] += delta;
             }
         }
         for i in t.moving {

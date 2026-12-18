@@ -14,6 +14,8 @@ pub struct Axis {
     pub connected: Vec<Vec<usize>>,
     pub follow_layer: Option<usize>,
     pub follow_part: Option<usize>,
+    /// Cumulative turn limits per layer in radians. Empty means unrestricted.
+    pub limits: Vec<Option<(f64, f64)>>,
 }
 
 pub enum Motion {
@@ -52,6 +54,12 @@ impl Axis {
                 .connected
                 .iter()
                 .any(|g| g.len() < 2 || g.iter().any(|&i| i >= n))
+            || (!self.limits.is_empty() && self.limits.len() != n)
+            || self
+                .limits
+                .iter()
+                .flatten()
+                .any(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi)
         {
             return Err("invalid layered axis");
         }
@@ -118,6 +126,7 @@ impl Axis {
         motion: &Motion,
         relative: &[usize],
         phase: &[f64],
+        winding: Option<&[f64]>,
         sign: f64,
     ) -> Result<f64, Block> {
         // A locked layer selected directly is rejected above. When it is only
@@ -125,10 +134,18 @@ impl Axis {
         // in pCubes, where its base turning angles remain available.
         let valid = |delta: f64| {
             relative.iter().all(|&i| {
-                self.stops[i].is_empty()
-                    || self.stops[i]
-                        .iter()
-                        .any(|&stop| near_zero(phase[i] + sign * delta - stop))
+                let within_limits = match (winding, self.limits.get(i)) {
+                    (Some(w), Some(Some((lo, hi)))) => {
+                        let next = w[i] + sign * delta;
+                        next >= *lo - 1e-7 && next <= *hi + 1e-7
+                    }
+                    _ => true,
+                };
+                within_limits
+                    && (self.stops[i].is_empty()
+                        || self.stops[i]
+                            .iter()
+                            .any(|&stop| near_zero(phase[i] + sign * delta - stop)))
             })
         };
         match motion {
@@ -178,6 +195,7 @@ impl Assembly {
         }
         let mut result = Self::base(parts)?;
         result.phases = axes.iter().map(|a| vec![0.; a.stops.len()]).collect();
+        result.winding = axes.iter().map(|a| vec![0.; a.stops.len()]).collect();
         result.rules = Some(std::sync::Arc::new(Rules { axes, moves }));
         Ok(result)
     }
@@ -231,6 +249,7 @@ impl Assembly {
             &selection.motion,
             &relative,
             &self.phases[selection.axis],
+            Some(&self.winding[selection.axis]),
             sign,
         )?;
         Ok(TurnPlan {

@@ -38,7 +38,8 @@ def catalog(directory, geometry=False):
     for path in files:
         source = path.relative_to(directory).as_posix()
         try:
-            root = ET.parse(path).getroot()
+            from pcubes_planes import parse_xml_file
+            root = parse_xml_file(path)
         except (ET.ParseError, OSError, LookupError, ValueError) as error:
             errors.append({"source": source, "reason": str(error)})
             continue
@@ -65,7 +66,10 @@ def catalog(directory, geometry=False):
                 appearance = extract_bagua_centers(root)
                 if appearance:
                     record["appearance"] = appearance
-                definition = bandaged(root)
+                try:
+                    definition = bandaged(root)
+                except Unsupported:
+                    definition = None
                 if definition:
                     record["definition"] = definition
                 elif result := planar(root, directory.parent / "Figures", path.parent):

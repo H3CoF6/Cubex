@@ -40,6 +40,11 @@ enum Goal {
     DistinctColors,
     Pattern,
     ColorPattern,
+    SavedPatterns,
+    AdjoiningSameColors,
+    RowsColsDistinct,
+    RowsColsDiagDistinct,
+    Never,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +59,8 @@ struct LayerAxis {
     connected: Vec<Vec<usize>>,
     follow_layer: Option<usize>,
     follow_part: Option<usize>,
+    #[serde(default)]
+    limits: Vec<Option<[f64; 2]>>,
 }
 
 #[derive(Deserialize)]
@@ -129,12 +136,15 @@ impl Round {
         };
         let top = ring(end);
         if self.center.is_some() {
-            return Ok(Solid(vec![Face {
-                vertices: top,
-                normal: n,
-                sticker: self.sticker,
-                hidden_edges: vec![],
-            }]));
+            return Ok(Solid(
+                vec![Face {
+                    vertices: top,
+                    normal: n,
+                    sticker: self.sticker,
+                    hidden_edges: vec![],
+                }],
+                false,
+            ));
         }
         let bottom = ring(base);
         let [lo, hi] = self.caps.unwrap_or_default();
@@ -161,7 +171,7 @@ impl Round {
                 hidden_edges: vec![0, 2],
             });
         }
-        Ok(Solid(faces))
+        Ok(Solid(faces, false))
     }
 }
 
@@ -172,6 +182,8 @@ struct Polyhedron {
     faces: Vec<Vec<usize>>,
     stickers: Option<Vec<Option<usize>>>,
     hidden_edges: Option<Vec<Vec<usize>>>,
+    #[serde(default)]
+    general: bool,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +248,7 @@ impl Cut {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Add(Shape),
+    AddMany(Vec<Shape>),
     Cut(Cut),
     SplitByAxes,
     CutAxis {
@@ -266,6 +279,7 @@ enum Operation {
     RemoveContaining(Vec<[f64; 3]>),
     RemoveVisible,
     RemoveBare,
+    SaveSolvedState,
     Turn {
         axis: usize,
         layers: Vec<usize>,
@@ -288,6 +302,13 @@ impl Operation {
     fn apply(self, b: &mut Builder) -> Result<(), &'static str> {
         match self {
             Self::Add(shape) => b.add(solid(shape)?)?,
+            Self::AddMany(shapes) => {
+                let solids = shapes
+                    .into_iter()
+                    .map(solid)
+                    .collect::<Result<Vec<_>, _>>()?;
+                b.add_many(solids)?
+            }
             Self::Cut(c) => c.apply(b)?,
             Self::CutAxis {
                 axis,
@@ -306,6 +327,7 @@ impl Operation {
             Self::RemoveContaining(points) => b.remove_where(contains_any(points)?),
             Self::RemoveVisible => b.remove_where(|_| true),
             Self::RemoveBare => b.remove_bare(),
+            Self::SaveSolvedState => b.save_solved_state(),
             Self::Turn {
                 axis,
                 layers,
@@ -381,26 +403,39 @@ fn solid(shape: Shape) -> Result<Solid, &'static str> {
             if stickers.len() != p.faces.len() {
                 return Err("expected one sticker per face");
             }
-            let Some(hidden) = p.hidden_edges else {
-                return Solid::convex(&vs, p.faces.into_iter().zip(stickers));
-            };
-            if hidden.len() != p.faces.len() {
+            if let Some(hidden) = &p.hidden_edges
+                && hidden.len() != p.faces.len()
+            {
                 return Err("expected one edge list per face");
             }
+            if p.general {
+                let hidden = p
+                    .hidden_edges
+                    .unwrap_or_else(|| vec![vec![]; p.faces.len()]);
+                let polygons = p
+                    .faces
+                    .into_iter()
+                    .zip(stickers)
+                    .zip(hidden)
+                    .map(|((ids, sticker), edges)| (ids, sticker, edges));
+                return Solid::general(&vs, polygons);
+            }
             let mut solid = Solid::convex(&vs, p.faces.iter().cloned().zip(stickers))?;
-            for ((face, ids), edges) in solid.0.iter_mut().zip(p.faces).zip(hidden) {
-                let reversed = face.vertices[0] != vs[ids[0]];
-                for i in edges {
-                    if i >= ids.len() {
-                        return Err("invalid hidden edge");
+            if let Some(hidden) = p.hidden_edges {
+                for ((face, ids), edges) in solid.0.iter_mut().zip(&p.faces).zip(hidden) {
+                    let reversed = face.vertices[0] != vs[ids[0]];
+                    for i in edges {
+                        if i >= ids.len() {
+                            return Err("invalid hidden edge");
+                        }
+                        // Reversing winding reverses the endpoints of each edge too.
+                        let edge = if reversed {
+                            (2 * ids.len() - 2 - i) % ids.len()
+                        } else {
+                            i
+                        };
+                        face.hidden_edges.push(edge);
                     }
-                    // Reversing winding reverses the endpoints of each edge too.
-                    let edge = if reversed {
-                        (2 * ids.len() - 2 - i) % ids.len()
-                    } else {
-                        i
-                    };
-                    face.hidden_edges.push(edge);
                 }
             }
             return Ok(solid);
@@ -446,6 +481,11 @@ impl Definition {
                 connected: axis.connected,
                 follow_layer: axis.follow_layer,
                 follow_part: axis.follow_part,
+                limits: axis
+                    .limits
+                    .into_iter()
+                    .map(|l| l.map(|[lo, hi]| (lo.to_radians(), hi.to_radians())))
+                    .collect(),
                 stops: axis
                     .stops
                     .into_iter()
@@ -454,6 +494,7 @@ impl Definition {
             })
             .collect();
         let mut parts = Vec::new();
+        let mut saved_states = Vec::new();
         if let Some(ops) = self.builder {
             if !self.parts.is_empty() {
                 return Err("choose parts or builder");
@@ -462,7 +503,8 @@ impl Definition {
             for op in ops {
                 op.apply(&mut builder)?;
             }
-            (parts, axes) = builder.finish()?;
+            let (p, a, saved) = builder.finish()?;
+            (parts, axes, saved_states) = (p, a, saved);
         }
         let mut centers = Vec::new();
         for body in self.parts {
@@ -554,7 +596,12 @@ impl Definition {
         for (i, axis) in centers {
             result = result.with_unmarked_center(i, axis)?;
         }
-        result.with_solved_rule(self.solved)
+        let result = result.with_solved_rule(self.solved)?;
+        if self.solved == SolvedRule::SavedPatterns {
+            result.with_saved_states(saved_states)
+        } else {
+            Ok(result)
+        }
     }
 }
 

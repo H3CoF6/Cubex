@@ -82,6 +82,7 @@ struct Projected {
     hit: Hit,
     sticker: Option<usize>,
     hidden_edges: Vec<usize>,
+    general: bool,
     trigram_rotation: Option<usize>,
 }
 
@@ -176,6 +177,70 @@ struct Polygon {
     hit: Option<Hit>,
 }
 pub struct Scene(Vec<Polygon>, Camera, Pos2, f32);
+
+/// Split a simple screen-space polygon (possibly concave) into triangles.
+fn triangulate(points: &[Pos2]) -> Vec<Vec<Pos2>> {
+    let n = points.len();
+    if n < 3 {
+        return vec![];
+    }
+    if n == 3 {
+        return vec![points.to_vec()];
+    }
+    let area = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - b.x * a.y)
+        .sum::<f32>();
+    let sign = if area >= 0. { 1. } else { -1. };
+    let cross = |a: Pos2, b: Pos2, c: Pos2| {
+        sign * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+    };
+    let mut remaining: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    let mut guard = 0;
+    while remaining.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = remaining.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let ia = remaining[(i + m - 1) % m];
+            let ib = remaining[i];
+            let ic = remaining[(i + 1) % m];
+            let (a, b, c) = (points[ia], points[ib], points[ic]);
+            if cross(a, b, c) <= 1e-6 {
+                continue;
+            }
+            let contains = remaining.iter().any(|&j| {
+                if j == ia || j == ib || j == ic {
+                    return false;
+                }
+                let p = points[j];
+                cross(a, b, p) >= -1e-5
+                    && cross(b, c, p) >= -1e-5
+                    && cross(c, a, p) >= -1e-5
+            });
+            if !contains {
+                out.push(vec![a, b, c]);
+                remaining.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if remaining.len() == 3 {
+        out.push(remaining.iter().map(|&i| points[i]).collect());
+    } else if remaining.len() > 3 {
+        let first = points[remaining[0]];
+        for pair in remaining[1..].windows(2) {
+            out.push(vec![first, points[pair[0]], points[pair[1]]]);
+        }
+    }
+    out
+}
 
 fn rounded(points: &[Pos2], scale: f32, r: f32) -> Vec<Pos2> {
     let center = (points
@@ -325,6 +390,7 @@ impl Scene {
                     },
                     sticker: f.sticker,
                     hidden_edges: f.hidden_edges.clone(),
+                    general: surface.solid.1,
                     trigram_rotation: surface.trigram_rotation,
                 });
             }
@@ -336,6 +402,30 @@ impl Scene {
             let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
             let plastic = tint(Color::from_rgb(29, 35, 51), brightness);
             let sticker = face.sticker.and_then(|id| palette.get(id));
+            if face.general {
+                for tri in triangulate(&face.screen) {
+                    faces.push(Polygon {
+                        points: tri,
+                        color: sticker.map_or(plastic, |&color| tint(color, brightness)),
+                        hit: Some(face.hit),
+                    });
+                }
+                if sticker.is_some() {
+                    let center = origin + cam.vector(face.hit.point) * scale;
+                    for (i, &a) in face.screen.iter().enumerate() {
+                        if face.hidden_edges.contains(&i) {
+                            continue;
+                        }
+                        let b = face.screen[(i + 1) % face.screen.len()];
+                        faces.push(Polygon {
+                            points: vec![a, b, b.lerp(center, border), a.lerp(center, border)],
+                            color: plastic,
+                            hit: None,
+                        });
+                    }
+                }
+                continue;
+            }
             if !face.hidden_edges.is_empty() {
                 // Fill up to the shared seams. Draw only the visible strips
                 // so adjacent cylinder facets don't acquire vertical borders.
@@ -401,10 +491,17 @@ impl Scene {
         self.0.iter().rev().find_map(|poly| {
             let hit = poly.hit?;
             let pts = &poly.points;
-            let inside = pts.iter().zip(pts.iter().cycle().skip(1)).all(|(&a, &b)| {
+            let (mut pos, mut neg) = (false, false);
+            for (&a, &b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
                 let v = b - a;
-                v.x * (p.y - a.y) - v.y * (p.x - a.x) <= 0.01
-            });
+                let c = v.x * (p.y - a.y) - v.y * (p.x - a.x);
+                if c > 0.01 {
+                    pos = true;
+                } else if c < -0.01 {
+                    neg = true;
+                }
+            }
+            let inside = !(pos && neg);
             inside.then(|| {
                 // Intersect the orthographic picking ray with the actual face plane.
                 let delta = (p - self.2) / self.3;

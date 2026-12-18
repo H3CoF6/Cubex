@@ -104,7 +104,7 @@ fn part(logical: Vec<Solid>, piece: &Piece, palette: &BTreeMap<[i32; 3], usize>)
     Part {
         logical,
         collision,
-        surface: vec![Solid(faces)],
+        surface: vec![Solid(faces, false)],
     }
 }
 
