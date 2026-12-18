@@ -22,7 +22,7 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 
 ## Agent 自主复原与调试
 
-在项目根目录运行 `python3 tools/agent.py --length 3 --seed 42`。首次启动会构建 Rust 的 observe 示例。使用 Python 3 标准库，读取环境变量 `DEEPSEEK_API_KEY` 或在终端隐藏输入。模型是官方 DeepSeek Flash，开启思考。每次运行会产生 API 费用。三阶默认随机打乱三步，相邻步不同轴。指定种子可以重现初始局面，也能用 `--setup F U R2` 指定宿主动作。其他魔方需指定初始动作，例如 `--puzzle puppet --setup u`。
+在项目根目录运行 `cargo run -q --bin cubex-agent -- --length 3 --seed 42`。Agent 直接在进程内调用 Rust 的观察表，不启动 Python 或 `observe` 子进程。读取环境变量 `DEEPSEEK_API_KEY` 或在终端隐藏输入。模型是官方 DeepSeek Flash，开启思考。每次运行会产生 API 费用。三阶默认随机打乱三步，相邻步不同轴。指定种子可以重现初始局面，也能用 `--setup F U R2` 指定宿主动作。其他魔方需指定初始动作，例如 `--puzzle puppet --setup u`。
 
 每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。模型没有文件、网页、求解器或回放接口。默认上限为 `--calls 10 --actions 40 --tokens 32000 --per-call 16384`。后两项是整局和单次生成的 token 上限，包括思考，输入另计。截断的回复不会执行。
 
@@ -39,7 +39,7 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 | 001/response.json | 成功收到的 API 响应，含模型原文、停止原因和用量 |
 | 001/events.json、001/timing.json | 实际执行的动作、回执、图片或错误，以及本轮耗时 |
 
-运行 `cargo build --example observe` 后用 `python3 -B -m unittest discover -s tools -p test_agent.py` 离线验证循环与笔记读写。
+运行 `cargo test --test agent` 离线验证循环、笔记读写、打乱种子、预算和请求格式。`examples/observe` 保留供无窗口逐行 JSON 观察调试；桌面端 Agent 模式页尚未接入。
 
 ## Agent 图片观察
 
