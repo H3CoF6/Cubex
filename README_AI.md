@@ -18,7 +18,7 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 - 斜转魔方（Skewb）、金字塔魔方（Pyraminx）、五魔方（Megaminx）、变形金字塔（Mastermorphix）、轴魔方（Axis Cube）、镜面魔方（Mirror Cube）和鬼魔方（Ghost Cube）使用对应的 pCubes 定义与调色板。五魔方有 12 色，镜面与鬼魔方为单色并按六个有向平面判定复原；鬼魔方的随层转轴会在转动后带着选层和方向标一起转。
 - 曲线直升机（Curvy Copter）和直升机魔方（Helicopter Cube）支持摇移停位。普通拖动执行标准转动，按住空格拖动会走到下一个合法停位，例如曲线直升机 70.53° 的摇移角；打乱和逆向回放同样覆盖这些停位。
 
-界面内嵌基于思源黑体的中文字体子集 CubexCN，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。
+界面内嵌基于思源黑体的中文字体子集 CubexCN，覆盖 GB2312 与源码、资源中的全部用字，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。更新界面或中文数据后运行 `python3 tools/build_font.py` 重建字体即可。
 
 ## Agent 自主复原与调试
 
@@ -43,7 +43,7 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 
 ## MCP 服务（外部 Agent 测试）
 
-在设置页的「MCP 服务」卡片里可以开启、关闭并配置监听主机和端口，默认是 `127.0.0.1:3845`，配置保存在用户配置目录的 `cubex/mcp.json`。开启后桌面进程会在本地启动 Streamable HTTP MCP 端点 `http://127.0.0.1:3845/mcp`（`POST /mcp`），并绑定到当前魔方模拟界面的真实局面：人在界面里转层会同步到 MCP 的观察表，外部 Agent 调用 `twist` 等工具也会把新局面前推回界面。另提供 `GET /health` 供检查服务与当前魔方状态；关闭开关会停止监听。
+在设置页的「MCP 服务」标签页里可以开启、关闭并配置监听主机和端口，默认是 `127.0.0.1:3845`，配置保存在用户配置目录的 `cubex/mcp.json`。开启后桌面进程会在本地启动 Streamable HTTP MCP 端点 `http://127.0.0.1:3845/mcp`（`POST /mcp`），并绑定到当前魔方模拟界面的真实局面：人在界面里转层会同步到 MCP 的观察表，外部 Agent 调用 `twist` 等工具也会把新局面前推回界面。另提供 `GET /health` 供检查服务与当前魔方状态；关闭开关会停止监听。
 
 外部 coding agent 可直接把下面的地址作为 HTTP MCP 服务加入配置：
 

@@ -256,6 +256,7 @@ impl Default for PickerState {
 pub enum SettingsTab {
     General,
     Appearance,
+    Mcp,
 }
 
 pub struct SettingsState {

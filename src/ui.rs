@@ -1580,6 +1580,7 @@ impl Cubex {
                                 for (tab, name) in [
                                     (SettingsTab::General, t(lang, "General", "常规")),
                                     (SettingsTab::Appearance, t(lang, "Appearance", "外观")),
+                                    (SettingsTab::Mcp, t(lang, "MCP", "MCP 服务")),
                                 ] {
                                     let selected = next_tab == tab;
                                     if custom_button(
@@ -1812,155 +1813,6 @@ impl Cubex {
                                     }
                                 });
 
-                            ui.add_space(14.);
-                            ui.label(
-                                RichText::new(t(lang, "MCP server", "MCP 服务"))
-                                    .size(15.)
-                                    .color(pal.ink),
-                            );
-                            Frame::NONE
-                                .fill(pal.surface)
-                                .stroke(Stroke::new(1.0_f32, pal.line))
-                                .corner_radius(4)
-                                .inner_margin(Margin::symmetric(18, 16))
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(t(
-                                                lang,
-                                                "Expose the live simulator",
-                                                "开放当前魔方模拟界面",
-                                            ))
-                                            .size(14.)
-                                            .color(pal.ink),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                let label = if mcp_enabled {
-                                                    t(lang, "Enabled", "已开启")
-                                                } else {
-                                                    t(lang, "Disabled", "已关闭")
-                                                };
-                                                if custom_button(
-                                                    ui,
-                                                    vec2(96., 32.),
-                                                    label,
-                                                    None,
-                                                    if mcp_enabled {
-                                                        BtnKind::Primary
-                                                    } else {
-                                                        BtnKind::Secondary
-                                                    },
-                                                    true,
-                                                    &pal,
-                                                )
-                                                .clicked()
-                                                {
-                                                    mcp_enabled = !mcp_enabled;
-                                                }
-                                            },
-                                        );
-                                    });
-                                    ui.label(
-                                        RichText::new(t(
-                                            lang,
-                                            "Uses the same tools and observation table as the internal cubex-agent, backed by the live board.",
-                                            "复用内部 cubex-agent 的工具与观察表，直接读写当前模拟界面的真实局面。",
-                                        ))
-                                        .size(12.5)
-                                        .color(pal.muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(t(
-                                            lang,
-                                            "Add the endpoint below to your coding agent as a Streamable HTTP MCP server.",
-                                            "将下方端点作为 Streamable HTTP MCP 服务添加到 coding agent。",
-                                        ))
-                                        .size(12.5)
-                                        .color(pal.muted),
-                                    );
-                                    field_label(ui, t(lang, "Host", "主机"), &pal);
-                                    ui.add(
-                                        TextEdit::singleline(&mut mcp_host)
-                                            .id(ui.make_persistent_id("mcp_host"))
-                                            .hint_text("127.0.0.1")
-                                            .desired_width(f32::INFINITY)
-                                            .margin(Margin::symmetric(10, 9))
-                                            .font(FontId::proportional(13.5)),
-                                    );
-                                    field_label(ui, t(lang, "Port", "端口"), &pal);
-                                    ui.add(
-                                        TextEdit::singleline(&mut mcp_port_draft)
-                                            .id(ui.make_persistent_id("mcp_port"))
-                                            .hint_text("3845")
-                                            .desired_width(140.)
-                                            .margin(Margin::symmetric(10, 9))
-                                            .font(FontId::proportional(13.5)),
-                                    );
-                                    let parsed_port =
-                                        mcp_port_draft.trim().parse::<u16>().ok().filter(|&p| p != 0);
-                                    if mcp_port_draft.trim().parse::<u16>().is_ok()
-                                        && parsed_port.is_none()
-                                    {
-                                        ui.label(
-                                            RichText::new(t(
-                                                lang,
-                                                "Port must be 1–65535",
-                                                "端口需在 1–65535",
-                                            ))
-                                            .size(12.)
-                                            .color(pal.accent),
-                                        );
-                                    }
-                                    if let Some(error) = &mcp_status.error {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}: {error}",
-                                                t(lang, "Start failed", "启动失败")
-                                            ))
-                                            .size(12.5)
-                                            .color(pal.accent),
-                                        );
-                                    } else if mcp_status.running {
-                                        let endpoint = mcp_status
-                                            .endpoint
-                                            .clone()
-                                            .unwrap_or_default();
-                                        ui.label(
-                                            RichText::new(format!("POST {endpoint}"))
-                                                .size(12.5)
-                                                .color(pal.muted),
-                                        );
-                                        ui.label(
-                                            RichText::new(t(
-                                                lang,
-                                                "Health check: GET /health",
-                                                "健康检查：GET /health",
-                                            ))
-                                            .size(12.)
-                                            .color(pal.muted),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            RichText::new(t(lang, "Stopped", "未启动"))
-                                                .size(12.5)
-                                                .color(pal.muted),
-                                        );
-                                    }
-                                    if let Some(msg) = &mcp_note {
-                                        ui.label(
-                                            RichText::new(if lang.zh() {
-                                                format!("保存失败：{msg}")
-                                            } else {
-                                                format!("Save failed: {msg}")
-                                            })
-                                            .size(12.5)
-                                            .color(pal.accent),
-                                        );
-                                    }
-                                });
 
                             ui.add_space(14.);
                             ui.horizontal(|ui| {
@@ -2241,6 +2093,155 @@ impl Cubex {
                                         .color(pal.accent),
                                 );
                             }
+                            } else if next_tab == SettingsTab::Mcp {
+                            ui.label(
+                                RichText::new(t(lang, "MCP server", "MCP 服务"))
+                                    .size(15.)
+                                    .color(pal.ink),
+                            );
+                            Frame::NONE
+                                .fill(pal.surface)
+                                .stroke(Stroke::new(1.0_f32, pal.line))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(18, 16))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Expose the live simulator",
+                                                "开放当前魔方模拟界面",
+                                            ))
+                                            .size(14.)
+                                            .color(pal.ink),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let label = if mcp_enabled {
+                                                    t(lang, "Enabled", "已开启")
+                                                } else {
+                                                    t(lang, "Disabled", "已关闭")
+                                                };
+                                                if custom_button(
+                                                    ui,
+                                                    vec2(96., 32.),
+                                                    label,
+                                                    None,
+                                                    if mcp_enabled {
+                                                        BtnKind::Primary
+                                                    } else {
+                                                        BtnKind::Secondary
+                                                    },
+                                                    true,
+                                                    &pal,
+                                                )
+                                                .clicked()
+                                                {
+                                                    mcp_enabled = !mcp_enabled;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "Uses the same tools and observation table as the internal cubex-agent, backed by the live board.",
+                                            "复用内部 cubex-agent 的工具与观察表，直接读写当前模拟界面的真实局面。",
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "Add the endpoint below to your coding agent as a Streamable HTTP MCP server.",
+                                            "将下方端点作为 Streamable HTTP MCP 服务添加到 coding agent。",
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.muted),
+                                    );
+                                    field_label(ui, t(lang, "Host", "主机"), &pal);
+                                    ui.add(
+                                        TextEdit::singleline(&mut mcp_host)
+                                            .id(ui.make_persistent_id("mcp_host"))
+                                            .hint_text("127.0.0.1")
+                                            .desired_width(f32::INFINITY)
+                                            .margin(Margin::symmetric(10, 9))
+                                            .font(FontId::proportional(13.5)),
+                                    );
+                                    field_label(ui, t(lang, "Port", "端口"), &pal);
+                                    ui.add(
+                                        TextEdit::singleline(&mut mcp_port_draft)
+                                            .id(ui.make_persistent_id("mcp_port"))
+                                            .hint_text("3845")
+                                            .desired_width(140.)
+                                            .margin(Margin::symmetric(10, 9))
+                                            .font(FontId::proportional(13.5)),
+                                    );
+                                    let parsed_port =
+                                        mcp_port_draft.trim().parse::<u16>().ok().filter(|&p| p != 0);
+                                    if mcp_port_draft.trim().parse::<u16>().is_ok()
+                                        && parsed_port.is_none()
+                                    {
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Port must be 1–65535",
+                                                "端口需在 1–65535",
+                                            ))
+                                            .size(12.)
+                                            .color(pal.accent),
+                                        );
+                                    }
+                                    if let Some(error) = &mcp_status.error {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}: {error}",
+                                                t(lang, "Start failed", "启动失败")
+                                            ))
+                                            .size(12.5)
+                                            .color(pal.accent),
+                                        );
+                                    } else if mcp_status.running {
+                                        let endpoint = mcp_status
+                                            .endpoint
+                                            .clone()
+                                            .unwrap_or_default();
+                                        ui.label(
+                                            RichText::new(format!("POST {endpoint}"))
+                                                .size(12.5)
+                                                .color(pal.muted),
+                                        );
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Health check: GET /health",
+                                                "健康检查：GET /health",
+                                            ))
+                                            .size(12.)
+                                            .color(pal.muted),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(t(lang, "Stopped", "未启动"))
+                                                .size(12.5)
+                                                .color(pal.muted),
+                                        );
+                                    }
+                                    if let Some(msg) = &mcp_note {
+                                        ui.label(
+                                            RichText::new(if lang.zh() {
+                                                format!("保存失败：{msg}")
+                                            } else {
+                                                format!("Save failed: {msg}")
+                                            })
+                                            .size(12.5)
+                                            .color(pal.accent),
+                                        );
+                                    }
+                                });
                             } else {
                                 ui.label(
                                     RichText::new(t(lang, "Orientation", "方向指示"))
