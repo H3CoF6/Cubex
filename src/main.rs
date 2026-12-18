@@ -1,5 +1,5 @@
 use board::{Board, Path};
-use cubex::{board, cubes, scene};
+use cubex::{Category, board, cubes, scene};
 mod icons;
 
 mod ui;
@@ -175,20 +175,78 @@ pub struct AiDraft {
     pub focus_url: bool,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    En,
+    Zh,
+}
+
+impl Lang {
+    pub fn zh(self) -> bool {
+        matches!(self, Lang::Zh)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AppearanceSettings {
     #[serde(default = "default_cut_lines")]
     pub cut_lines: f32,
+    #[serde(default)]
+    pub hide_axes: bool,
+    #[serde(default = "default_scramble_ratio")]
+    pub scramble_ratio: f32,
+    #[serde(default)]
+    pub lang: Lang,
 }
 
 fn default_cut_lines() -> f32 {
     0.5
 }
 
+fn default_scramble_ratio() -> f32 {
+    0.75
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             cut_lines: default_cut_lines(),
+            hide_axes: false,
+            scramble_ratio: default_scramble_ratio(),
+            lang: Lang::En,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PickerSort {
+    NameAsc,
+    NameDesc,
+    PartsAsc,
+    PartsDesc,
+}
+
+pub struct PickerState {
+    pub open: bool,
+    pub query: String,
+    pub category: Option<Category>,
+    pub sort: PickerSort,
+    pub highlight: Option<usize>,
+    pub preview: Option<(usize, Board)>,
+    pub focus_search: bool,
+}
+
+impl Default for PickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            category: None,
+            sort: PickerSort::NameAsc,
+            highlight: None,
+            preview: None,
+            focus_search: true,
         }
     }
 }
@@ -241,6 +299,28 @@ fn appearance_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("cubex-appearance.json"))
 }
 
+fn history_path() -> PathBuf {
+    config_dir()
+        .map(|dir| dir.join("history.json"))
+        .unwrap_or_else(|| PathBuf::from("cubex-history.json"))
+}
+
+fn load_history() -> Vec<usize> {
+    let Ok(text) = fs::read_to_string(history_path()) else {
+        return Vec::new();
+    };
+    let mut history: Vec<usize> = serde_json::from_str(&text).unwrap_or_default();
+    let count = cubes().len();
+    let mut seen = std::collections::HashSet::new();
+    history.retain(|&i| i < count && seen.insert(i));
+    history.truncate(40);
+    history
+}
+
+fn save_history(history: &[usize]) {
+    let _ = save_json(&history_path(), history);
+}
+
 fn load_ai_configs() -> Result<Vec<AiConfig>, String> {
     let path = config_path();
     match fs::read_to_string(path) {
@@ -283,6 +363,7 @@ impl SettingsState {
         let next_id = ai_configs.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         let mut appearance = load_appearance().unwrap_or_default();
         appearance.cut_lines = appearance.cut_lines.clamp(0., 1.);
+        appearance.scramble_ratio = appearance.scramble_ratio.clamp(0.2, 2.);
         Self {
             tab: SettingsTab::General,
             appearance,
@@ -317,7 +398,8 @@ pub struct Cubex {
     pub started_at: Option<f64>,
     pub elapsed: f64,
     pub steps_open: bool,
-    pub cube_query: String,
+    pub picker: PickerState,
+    pub history: Vec<usize>,
     pub settings: SettingsState,
 }
 
@@ -345,7 +427,8 @@ impl Default for Cubex {
             started_at: None,
             elapsed: 0.,
             steps_open: false,
-            cube_query: String::new(),
+            picker: PickerState::default(),
+            history: load_history(),
             settings: SettingsState::load(),
         }
     }
@@ -406,8 +489,9 @@ fn scramble_path(state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board,
 }
 
 impl Scramble {
-    fn start(board: Board) -> Self {
-        let turns = (board.part_count() * 3 / 4).max(20) * 3;
+    fn start(board: Board, ratio: f32) -> Self {
+        let ratio = ratio.clamp(0.05, 4.) as f64;
+        let turns = ((board.part_count() as f64 * ratio).floor() as usize).max(20) * 3;
         let frame_count = turns.min(120);
         // Bound queued snapshots. Resetting drops the receiver and stops the producer.
         let (tx, frames) = std::sync::mpsc::sync_channel(4);
@@ -460,7 +544,9 @@ impl Cubex {
 
     fn scramble(&mut self) {
         self.reset_cube();
-        self.scramble_job = Some(Scramble::start(self.initial.clone()));
+        self.record_visited();
+        let ratio = self.settings.appearance.scramble_ratio;
+        self.scramble_job = Some(Scramble::start(self.initial.clone(), ratio));
         self.phase = Phase::Scrambling;
     }
 
@@ -513,7 +599,16 @@ impl Cubex {
         self.cube = index.min(cubes().len() - 1);
         self.initial = Board::load(self.cube);
         self.reset_cube();
-        self.cube_query.clear();
+        self.picker.query.clear();
+        self.record_visited();
+    }
+
+    fn record_visited(&mut self) {
+        let current = self.cube;
+        self.history.retain(|&i| i != current);
+        self.history.insert(0, current);
+        self.history.truncate(40);
+        save_history(&self.history);
     }
 
     fn start_animation(&mut self, turn: Path, from: f64, now: f64, commit: bool) {

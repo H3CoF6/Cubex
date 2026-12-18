@@ -296,12 +296,26 @@ fn format_time(t: f64) -> String {
     }
 }
 
-fn reasoning_name(value: &str) -> &str {
+fn t(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
+    if lang.zh() { zh } else { en }
+}
+
+fn pieces_text(lang: Lang, count: usize) -> String {
+    if lang.zh() {
+        format!("{count} 块")
+    } else if count == 1 {
+        "1 piece".into()
+    } else {
+        format!("{count} pieces")
+    }
+}
+
+fn reasoning_name(lang: Lang, value: &str) -> &str {
     match value {
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "minimal" => "最低",
+        "low" => t(lang, "Low", "低"),
+        "medium" => t(lang, "Medium", "中"),
+        "high" => t(lang, "High", "高"),
+        "minimal" => t(lang, "Minimal", "最低"),
         other => other,
     }
 }
@@ -353,6 +367,10 @@ fn nav_item(
 impl Cubex {
     fn palette(&self) -> Palette {
         Palette::new(self.dark)
+    }
+
+    fn lang(&self) -> Lang {
+        self.settings.appearance.lang
     }
 
     fn sidebar_width(&self) -> f32 {
@@ -414,12 +432,32 @@ impl Cubex {
         if toggle.clicked() {
             self.sidebar_open = !self.sidebar_open;
         }
-        toggle.on_hover_text(if self.sidebar_open { "收起侧栏" } else { "展开侧栏" });
+        let lang = self.lang();
+        toggle.on_hover_text(if self.sidebar_open {
+            t(lang, "Collapse sidebar", "收起侧栏")
+        } else {
+            t(lang, "Expand sidebar", "展开侧栏")
+        });
 
         let navs = [
-            (Page::Simulator, "魔方模拟", Icon::Cube, "nav_sim"),
-            (Page::Agent, "Agent 模式", Icon::Bot, "nav_agent"),
-            (Page::Race, "多 Agent 竞速", Icon::Flag, "nav_race"),
+            (
+                Page::Simulator,
+                t(lang, "Simulator", "魔方模拟"),
+                Icon::Cube,
+                "nav_sim",
+            ),
+            (
+                Page::Agent,
+                t(lang, "Agent Mode", "Agent 模式"),
+                Icon::Bot,
+                "nav_agent",
+            ),
+            (
+                Page::Race,
+                t(lang, "Multi-Agent Race", "多 Agent 竞速"),
+                Icon::Flag,
+                "nav_race",
+            ),
         ];
         let mut y = r.top() + 76.;
         for (page, name, icon, id) in navs {
@@ -454,7 +492,11 @@ impl Cubex {
             div_y,
             Stroke::new(1.0_f32, pal.line),
         );
-        let theme_name = if self.dark { "深色模式" } else { "浅色模式" };
+        let theme_name = if self.dark {
+            t(lang, "Dark mode", "深色模式")
+        } else {
+            t(lang, "Light mode", "浅色模式")
+        };
         let theme_resp = nav_item(
             ui,
             &p,
@@ -473,7 +515,7 @@ impl Cubex {
             apply_theme(ui.ctx(), self.dark);
         }
         if w < 120. {
-            theme_resp.on_hover_text("切换深浅模式");
+            theme_resp.on_hover_text(t(lang, "Toggle theme", "切换深浅模式"));
         }
         let settings_resp = nav_item(
             ui,
@@ -483,7 +525,7 @@ impl Cubex {
             w,
             settings_y,
             Icon::Gear,
-            "设置",
+            t(lang, "Settings", "设置"),
             self.page == Page::Settings,
             reveal,
             "nav_settings",
@@ -492,7 +534,7 @@ impl Cubex {
             self.page = Page::Settings;
         }
         if w < 120. {
-            settings_resp.on_hover_text("设置");
+            settings_resp.on_hover_text(t(lang, "Settings", "设置"));
         }
     }
 
@@ -594,19 +636,24 @@ impl Cubex {
                 pal.muted,
             );
         }
+        let lang = self.lang();
         if let Some((name, reason)) = &self.blocked {
             let contact;
             let why = match reason {
                 Block::Contact { angle, .. } => {
-                    contact = format!("Collision · {:.1}°", angle.abs().to_degrees());
+                    contact = if lang.zh() {
+                        format!("碰撞 · {:.1}°", angle.abs().to_degrees())
+                    } else {
+                        format!("Collision · {:.1}°", angle.abs().to_degrees())
+                    };
                     &contact
                 }
-                Block::Straddles { .. } => "Bandaged",
-                Block::WholePuzzle => "Whole puzzle",
-                Block::FixedLayer { .. } => "Fixed layer",
-                Block::NoStop => "No stop",
-                Block::EmptyLayer => "Empty layer",
-                Block::UnknownTurn => "Unknown move",
+                Block::Straddles { .. } => t(lang, "Bandaged", "捆绑"),
+                Block::WholePuzzle => t(lang, "Whole puzzle", "整体转动"),
+                Block::FixedLayer { .. } => t(lang, "Fixed layer", "固定层"),
+                Block::NoStop => t(lang, "No stop", "无停靠"),
+                Block::EmptyLayer => t(lang, "Empty layer", "空层"),
+                Block::UnknownTurn => t(lang, "Unknown move", "未知步骤"),
             };
             label(
                 &p,
@@ -621,17 +668,17 @@ impl Cubex {
         let specs = cubes();
         let spec = &specs[self.cube.min(specs.len() - 1)];
         let status = if self.phase == Phase::Scrambling {
-            "打乱中"
+            t(lang, "Scrambling", "打乱中")
         } else if self.session.is_solved() {
-            "已复原"
+            t(lang, "Solved", "已复原")
         } else {
-            "未复原"
+            t(lang, "Unsolved", "未复原")
         };
         label(
             &p,
             pos2(r.left() + 24., r.top() + 24.),
             Align2::LEFT_TOP,
-            &spec.name,
+            spec.display_name(lang.zh()),
             15.,
             pal.ink,
         );
@@ -644,21 +691,23 @@ impl Cubex {
             pal.muted,
         );
 
-        let at = pos2(r.right() - 46., r.top() + 44.);
-        for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
-            let v = self.cam.vector(self.session.puzzle().frame() * glam::DVec3::AXES[i]);
-            p.line_segment(
-                [at, at + v * 22.],
-                Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),
-            );
-            label(
-                &p,
-                at + v * 34.,
-                Align2::CENTER_CENTER,
-                name,
-                11.5,
-                pal.muted,
-            );
+        if !self.settings.appearance.hide_axes {
+            let at = pos2(r.right() - 46., r.top() + 44.);
+            for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
+                let v = self.cam.vector(self.session.puzzle().frame() * glam::DVec3::AXES[i]);
+                p.line_segment(
+                    [at, at + v * 22.],
+                    Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),
+                );
+                label(
+                    &p,
+                    at + v * 34.,
+                    Align2::CENTER_CENTER,
+                    name,
+                    11.5,
+                    pal.muted,
+                );
+            }
         }
     }
 
@@ -671,8 +720,9 @@ impl Cubex {
         let x = panel.left() + pad;
         let w = (panel.width() - pad * 2.).max(0.);
         let y = panel.top() + 22.;
+        let lang = self.lang();
 
-        label(&raw, pos2(x, y), Align2::LEFT_TOP, "用时", 12., pal.muted);
+        label(&raw, pos2(x, y), Align2::LEFT_TOP, t(lang, "Time", "用时"), 12., pal.muted);
         raw.text(
             pos2(x, y + 17.),
             Align2::LEFT_TOP,
@@ -681,7 +731,7 @@ impl Cubex {
             pal.ink,
         );
         let stat_y = y + 59.;
-        label(&raw, pos2(x, stat_y), Align2::LEFT_CENTER, "步数", 13., pal.muted);
+        label(&raw, pos2(x, stat_y), Align2::LEFT_CENTER, t(lang, "Moves", "步数"), 13., pal.muted);
         raw.text(
             pos2(x + w, stat_y),
             Align2::RIGHT_CENTER,
@@ -698,7 +748,7 @@ impl Cubex {
             ui,
             scramble_r,
             ui.make_persistent_id("scramble_btn"),
-            "打乱",
+            t(lang, "Scramble", "打乱"),
             Some(Icon::Shuffle),
             BtnKind::Primary,
             true,
@@ -712,7 +762,7 @@ impl Cubex {
             ui,
             reset_r,
             ui.make_persistent_id("reset_btn"),
-            "复原",
+            t(lang, "Reset", "复原"),
             Some(Icon::Reset),
             BtnKind::Secondary,
             true,
@@ -727,7 +777,7 @@ impl Cubex {
             ui,
             steps_r,
             ui.make_persistent_id("steps_btn"),
-            "查看步骤",
+            t(lang, "Moves list", "查看步骤"),
             None,
             BtnKind::Secondary,
             true,
@@ -742,61 +792,75 @@ impl Cubex {
 
         let selector_bottom = panel.bottom() - 14.;
         let selector_top = div2 + 14.;
-        let q = self.cube_query.trim().to_lowercase();
         let specs = cubes();
-        let matches: Vec<usize> = specs
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| q.is_empty() || s.keywords.contains(&q))
-            .map(|(i, _)| i)
-            .collect();
+        let zh = lang.zh();
 
-        label(&raw, pos2(x, selector_top), Align2::LEFT_TOP, "魔方", 12., pal.muted);
         label(
             &raw,
-            pos2(x + w, selector_top + 2.),
-            Align2::RIGHT_TOP,
-            format!("{} / {}", matches.len(), specs.len()),
+            pos2(x, selector_top),
+            Align2::LEFT_TOP,
+            t(lang, "Puzzle", "魔方"),
             12.,
             pal.muted,
         );
-        let search_r = rect(x, selector_top + 20., w, 34.);
-        let search_id = ui.make_persistent_id("cube_search");
-        ui.put(
+        let search_r = rect(x, selector_top + 20., w, 38.);
+        let search_resp = button_at(
+            ui,
             search_r,
-            TextEdit::singleline(&mut self.cube_query)
-                .id(search_id)
-                .hint_text("搜索魔方")
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(30, 8))
-                .font(FontId::proportional(13.)),
+            ui.make_persistent_id("open_picker"),
+            t(lang, "Search & choose", "搜索并选择魔方"),
+            Some(Icon::Search),
+            BtnKind::Secondary,
+            true,
+            &pal,
         );
-        icons::draw(
+        if search_resp.clicked() {
+            self.picker.open = true;
+            self.picker.focus_search = true;
+            self.picker.highlight = Some(self.cube);
+        }
+
+        let hist_top = search_r.bottom() + 16.;
+        label(
             &raw,
-            Icon::Search,
-            pos2(search_r.left() + 15., search_r.center().y),
-            14.,
+            pos2(x, hist_top),
+            Align2::LEFT_TOP,
+            t(lang, "History", "历史记录"),
+            12.,
             pal.muted,
         );
-        let list_r = Rect::from_min_max(
-            pos2(x, search_r.bottom() + 6.),
-            pos2(x + w, selector_bottom),
+        label(
+            &raw,
+            pos2(x + w, hist_top + 2.),
+            Align2::RIGHT_TOP,
+            self.history.len().to_string(),
+            12.,
+            pal.muted,
         );
-        if matches.is_empty() {
-            label(&raw, list_r.center(), Align2::CENTER_CENTER, "未找到魔方", 12.5, pal.muted);
-        } else {
+        let list_r = Rect::from_min_max(pos2(x, hist_top + 22.), pos2(x + w, selector_bottom));
+        if self.history.is_empty() {
+            label(
+                &raw,
+                list_r.center(),
+                Align2::CENTER_CENTER,
+                t(lang, "No history yet", "暂无历史记录"),
+                12.5,
+                pal.muted,
+            );
+        } else if list_r.height() > 10. {
             let mut clicked = None;
             let current = self.cube;
+            let history = self.history.clone();
             ui.scope_builder(UiBuilder::new().max_rect(list_r), |ui| {
                 ScrollArea::vertical()
-                    .id_salt("cube_list")
+                    .id_salt("history_list")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0., 2.);
-                        for &idx in &matches {
-                            let spec = &specs[idx];
-                            let (r, resp) =
-                                ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                        for &idx in &history {
+                            let Some(spec) = specs.get(idx) else { continue };
+                            let (r, resp) = ui
+                                .allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
                             let painter = ui.painter();
                             let selected = idx == current;
                             if selected {
@@ -804,13 +868,14 @@ impl Cubex {
                             } else if resp.hovered() {
                                 painter.rect_filled(r, 4, pal.hover);
                             }
-                            let text_clip = Rect::from_min_max(r.min, pos2(r.right() - 28., r.max.y));
+                            let text_clip =
+                                Rect::from_min_max(r.min, pos2(r.right() - 26., r.max.y));
                             let text_painter = painter.with_clip_rect(text_clip);
                             label(
                                 &text_painter,
                                 pos2(r.left() + 10., r.center().y - 6.),
                                 Align2::LEFT_CENTER,
-                                &spec.name,
+                                spec.display_name(zh),
                                 13.5,
                                 if selected { pal.accent } else { pal.ink },
                             );
@@ -818,7 +883,11 @@ impl Cubex {
                                 &text_painter,
                                 pos2(r.left() + 10., r.center().y + 9.),
                                 Align2::LEFT_CENTER,
-                                &spec.size,
+                                format!(
+                                    "{} · {}",
+                                    spec.display_size(zh),
+                                    pieces_text(lang, spec.part_count)
+                                ),
                                 11.,
                                 if selected {
                                     with_alpha(pal.accent, 190)
@@ -850,15 +919,520 @@ impl Cubex {
         }
     }
 
+    fn cube_picker(&mut self, ctx: &Context) {
+        if !self.picker.open {
+            return;
+        }
+        let pal = self.palette();
+        let lang = self.lang();
+        let zh = lang.zh();
+        let screen = ctx.screen_rect();
+        let mut close = false;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+
+        // Dim the page and close when the user clicks outside the dialog.
+        Area::new(Id::new("picker_backdrop"))
+            .order(Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    r,
+                    0,
+                    Color32::from_black_alpha(if self.dark { 150 } else { 90 }),
+                );
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        let w = (screen.width() - 72.).clamp(560., 940.);
+        let h = (screen.height() - 72.).clamp(440., 660.);
+        let specs = cubes();
+        let total = specs.len();
+        let mut choose: Option<usize> = None;
+        let mut toggle_sort = false;
+        let mut new_category: Option<Option<Category>> = None;
+        let mut new_highlight: Option<usize> = None;
+
+        let q = self.picker.query.trim().to_lowercase();
+        let mut matches: Vec<usize> = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| self.picker.category.is_none_or(|c| s.category == c))
+            .filter(|(_, s)| q.is_empty() || s.keywords.contains(&q))
+            .map(|(i, _)| i)
+            .collect();
+        let name = |i: usize| specs[i].display_name(zh).to_lowercase();
+        let cmp_name = |a: &usize, b: &usize| name(*a).cmp(&name(*b));
+        let cmp_parts = |a: &usize, b: &usize| specs[*a].part_count.cmp(&specs[*b].part_count);
+        match self.picker.sort {
+            PickerSort::NameAsc => matches.sort_by(cmp_name),
+            PickerSort::NameDesc => matches.sort_by(|a, b| cmp_name(b, a)),
+            PickerSort::PartsAsc => matches.sort_by(|a, b| cmp_parts(a, b).then_with(|| cmp_name(a, b))),
+            PickerSort::PartsDesc => matches.sort_by(|a, b| cmp_parts(b, a).then_with(|| cmp_name(a, b))),
+        }
+        let sort_label = match self.picker.sort {
+            PickerSort::NameAsc => t(lang, "Sort: Name A–Z", "排序：名称 A–Z"),
+            PickerSort::NameDesc => t(lang, "Sort: Name Z–A", "排序：名称 Z–A"),
+            PickerSort::PartsAsc => t(lang, "Sort: Pieces low–high", "排序：零件少→多"),
+            PickerSort::PartsDesc => t(lang, "Sort: Pieces high–low", "排序：零件多→少"),
+        };
+
+        let current_highlight = self.picker.highlight;
+        let current_category = self.picker.category;
+        let current_cube = self.cube;
+        let history = self.history.clone();
+
+        Window::new("cube_picker")
+            .id(Id::new("cube_picker_window"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([w, h])
+            .anchor(Align2::CENTER_CENTER, [0., 0.])
+            .order(Order::Foreground)
+            .frame(
+                Frame::NONE
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0_f32, pal.line_strong))
+                    .corner_radius(CornerRadius::same(8)),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                ui.set_width(w);
+                ui.add_space(14.);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.);
+                    ui.label(
+                        RichText::new(t(lang, "Choose a puzzle", "选择魔方"))
+                            .size(19.)
+                            .color(pal.ink),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(14.);
+                        let (r, resp) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 4, pal.hover);
+                        }
+                        icons::draw(
+                            ui.painter(),
+                            Icon::Close,
+                            r.center(),
+                            15.,
+                            if resp.hovered() { pal.ink } else { pal.muted },
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            close = true;
+                        }
+                        ui.add_space(6.);
+                        ui.label(
+                            RichText::new(format!("{} / {}", matches.len(), total))
+                                .size(12.)
+                                .color(pal.muted),
+                        );
+                    });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.add_space(20.);
+                    let field_w = (ui.available_width() - 20.).max(100.);
+                    let left = ui.cursor().min.x;
+                    let top = ui.cursor().min.y;
+                    let resp = ui.add_sized(
+                        vec2(field_w, 36.),
+                        TextEdit::singleline(&mut self.picker.query)
+                            .id(Id::new("picker_search"))
+                            .hint_text(t(
+                                lang,
+                                "Search name, series or keyword…",
+                                "搜索名称、系列或关键词…",
+                            ))
+                            .desired_width(field_w)
+                            .margin(Margin::symmetric(30, 9))
+                            .font(FontId::proportional(13.5)),
+                    );
+                    if self.picker.focus_search {
+                        resp.request_focus();
+                        self.picker.focus_search = false;
+                    }
+                    icons::draw(
+                        ui.painter(),
+                        Icon::Search,
+                        pos2(left + 15., top + 18.),
+                        14.,
+                        pal.muted,
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.add_space(20.);
+                    let chip = |ui: &mut Ui, text: &str, selected: bool| -> bool {
+                        let width = 26.
+                            + text
+                                .chars()
+                                .map(|c| if c.is_ascii() { 7.4 } else { 13.5 })
+                                .sum::<f32>();
+                        custom_button(
+                            ui,
+                            vec2(width.max(46.), 28.),
+                            text,
+                            None,
+                            if selected {
+                                BtnKind::Primary
+                            } else {
+                                BtnKind::Secondary
+                            },
+                            true,
+                            &pal,
+                        )
+                        .clicked()
+                    };
+                    for (value, label) in [
+                        (None, t(lang, "All", "全部")),
+                        (Some(Category::Builtin), Category::Builtin.label(zh)),
+                        (Some(Category::Cubic), Category::Cubic.label(zh)),
+                        (Some(Category::OtherCubes), Category::OtherCubes.label(zh)),
+                        (Some(Category::OtherForms), Category::OtherForms.label(zh)),
+                    ] {
+                        if chip(ui, label, current_category == value) {
+                            new_category = Some(value);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(20.);
+                        let width = 30.
+                            + sort_label
+                                .chars()
+                                .map(|c| if c.is_ascii() { 7.2 } else { 13.2 })
+                                .sum::<f32>();
+                        if custom_button(
+                            ui,
+                            vec2(width.max(90.), 28.),
+                            sort_label,
+                            None,
+                            BtnKind::Secondary,
+                            true,
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            toggle_sort = true;
+                        }
+                    });
+                });
+
+                let body_h = (ui.available_height() - 12.).max(120.);
+                let preview_w = 256.;
+                let list_w = (w - 20. - 16. - preview_w - 20.).max(180.);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.);
+                    ui.allocate_ui_with_layout(
+                        vec2(list_w, body_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            if matches.is_empty() {
+                                ui.centered_and_justified(|ui| {
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "No matching puzzles",
+                                            "未找到魔方",
+                                        ))
+                                        .size(13.)
+                                        .color(pal.muted),
+                                    );
+                                });
+                                return;
+                            }
+                            ui.spacing_mut().item_spacing = vec2(0., 0.);
+                            ScrollArea::vertical()
+                                .id_salt("picker_list")
+                                .auto_shrink([false, false])
+                                .show_rows(ui, 46., matches.len(), |ui, range| {
+                                    for row in range {
+                                        let idx = matches[row];
+                                        let spec = &specs[idx];
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 46.),
+                                            Sense::click(),
+                                        );
+                                        let painter = ui.painter();
+                                        let hovered = resp.hovered();
+                                        let highlighted = current_highlight == Some(idx);
+                                        let selected = idx == current_cube;
+                                        if hovered {
+                                            painter.rect_filled(r, 4, pal.hover);
+                                        }
+                                        if highlighted {
+                                            painter.rect_filled(
+                                                r,
+                                                4,
+                                                with_alpha(pal.accent, 24),
+                                            );
+                                            painter.rect_stroke(
+                                                r,
+                                                4,
+                                                Stroke::new(1.0_f32, pal.accent),
+                                                StrokeKind::Inside,
+                                            );
+                                        }
+                                        let text_clip = Rect::from_min_max(
+                                            r.min,
+                                            pos2(r.right() - 26., r.max.y),
+                                        );
+                                        let text_painter = painter.with_clip_rect(text_clip);
+                                        label(
+                                            &text_painter,
+                                            pos2(r.left() + 10., r.center().y - 7.),
+                                            Align2::LEFT_CENTER,
+                                            spec.display_name(zh),
+                                            13.5,
+                                            if highlighted || selected {
+                                                pal.accent
+                                            } else {
+                                                pal.ink
+                                            },
+                                        );
+                                        label(
+                                            &text_painter,
+                                            pos2(r.left() + 10., r.center().y + 10.),
+                                            Align2::LEFT_CENTER,
+                                            format!(
+                                                "{} · {}",
+                                                pieces_text(lang, spec.part_count),
+                                                spec.display_size(zh)
+                                            ),
+                                            11.,
+                                            if highlighted || selected {
+                                                with_alpha(pal.accent, 190)
+                                            } else {
+                                                pal.muted
+                                            },
+                                        );
+                                        if selected {
+                                            icons::draw(
+                                                painter,
+                                                Icon::Check,
+                                                pos2(r.right() - 15., r.center().y),
+                                                13.,
+                                                pal.accent,
+                                            );
+                                        }
+                                        if hovered {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() {
+                                            new_highlight = Some(idx);
+                                        }
+                                        if resp.double_clicked() {
+                                            choose = Some(idx);
+                                        }
+                                    }
+                                });
+                        },
+                    );
+
+                    ui.add_space(8.);
+                    ui.allocate_ui_with_layout(
+                        vec2(preview_w, body_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6., 6.);
+                            let preview_r = ui.allocate_exact_size(
+                                vec2(preview_w, (body_h - 150.).clamp(160., 300.)),
+                                Sense::hover(),
+                            );
+                            let r = preview_r.0;
+                            ui.painter().rect_filled(r, 6, pal.field);
+                            ui.painter().rect_stroke(
+                                r,
+                                6,
+                                Stroke::new(1.0_f32, pal.line),
+                                StrokeKind::Inside,
+                            );
+                            if let Some(idx) = current_highlight {
+                                if self
+                                    .picker
+                                    .preview
+                                    .as_ref()
+                                    .is_none_or(|(i, _)| *i != idx)
+                                {
+                                    let board = std::panic::catch_unwind(|| Board::load(idx)).ok();
+                                    self.picker.preview = board.map(|board| (idx, board));
+                                }
+                            }
+                            if let Some((idx, board)) = &self.picker.preview {
+                                let custom = board
+                                    .palette()
+                                    .map(|colors| {
+                                        colors
+                                            .into_iter()
+                                            .map(|[r, g, b]| C::from_rgb(r, g, b))
+                                            .collect::<Vec<_>>()
+                                    });
+                                let palette = custom.as_deref().unwrap_or(&scene::PALETTE);
+                                let center = r.center();
+                                let scale = r.width().min(r.height()) * 0.72 / 5.94;
+                                let unit = match board {
+                                    Board::Classic(_) => scale,
+                                    Board::Puppet(_) => scale * 0.64,
+                                    Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => {
+                                        scale * 3.
+                                    }
+                                };
+                                let parts = board.observe();
+                                let style = scene::RenderStyle {
+                                    cut_lines: self.settings.appearance.cut_lines,
+                                };
+                                let p = ui.painter().with_clip_rect(r);
+                                Scene::new_with_style(
+                                    &parts,
+                                    Camera::default(),
+                                    center,
+                                    unit,
+                                    None,
+                                    palette,
+                                    style,
+                                )
+                                .draw(&p, None);
+                                let spec = &specs[*idx];
+                                label(
+                                    &p,
+                                    pos2(r.left() + 10., r.bottom() - 30.),
+                                    Align2::LEFT_BOTTOM,
+                                    spec.display_name(zh),
+                                    13.,
+                                    pal.ink,
+                                );
+                                label(
+                                    &p,
+                                    pos2(r.left() + 10., r.bottom() - 10.),
+                                    Align2::LEFT_BOTTOM,
+                                    format!(
+                                        "{} · {}",
+                                        pieces_text(lang, spec.part_count),
+                                        spec.category.label(zh)
+                                    ),
+                                    11.,
+                                    pal.muted,
+                                );
+                            } else {
+                                label(
+                                    &ui.painter().with_clip_rect(r),
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    t(
+                                        lang,
+                                        "Select a puzzle to preview",
+                                        "选择魔方以查看预览",
+                                    ),
+                                    12.5,
+                                    pal.muted,
+                                );
+                            }
+
+                            if let Some(idx) = self.picker.highlight {
+                                let spec = &specs[idx];
+                                ui.label(
+                                    RichText::new(spec.display_name(zh))
+                                        .size(15.)
+                                        .color(pal.ink),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(spec.display_size(zh))
+                                            .size(12.)
+                                            .color(pal.muted),
+                                    )
+                                    .wrap(),
+                                );
+                                let info = format!(
+                                    "{} · {}",
+                                    spec.category.label(zh),
+                                    pieces_text(lang, spec.part_count)
+                                );
+                                ui.label(
+                                    RichText::new(info).size(12.).color(pal.muted),
+                                );
+                                let in_history = history.contains(&idx);
+                                if in_history {
+                                    ui.label(
+                                        RichText::new(t(lang, "In history", "已玩过"))
+                                            .size(12.)
+                                            .color(pal.accent),
+                                    );
+                                }
+                                ui.add_space(4.);
+                                if custom_button(
+                                    ui,
+                                    vec2(preview_w, 36.),
+                                    t(lang, "Choose puzzle", "选择此魔方"),
+                                    None,
+                                    BtnKind::Primary,
+                                    true,
+                                    &pal,
+                                )
+                                .clicked()
+                                {
+                                    choose = Some(idx);
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(t(
+                                        lang,
+                                        "Pick a row to see details",
+                                        "点击列表查看详情",
+                                    ))
+                                    .size(12.)
+                                    .color(pal.muted),
+                                );
+                            }
+                        },
+                    );
+                });
+            });
+
+        if let Some(category) = new_category {
+            self.picker.category = category;
+        }
+        if toggle_sort {
+            self.picker.sort = match self.picker.sort {
+                PickerSort::NameAsc => PickerSort::PartsAsc,
+                PickerSort::PartsAsc => PickerSort::PartsDesc,
+                PickerSort::PartsDesc => PickerSort::NameDesc,
+                PickerSort::NameDesc => PickerSort::NameAsc,
+            };
+        }
+        if let Some(idx) = new_highlight {
+            self.picker.highlight = Some(idx);
+        }
+        if self.picker.open {
+            if let Some(idx) = choose {
+                self.select_cube(idx);
+                self.picker.preview = None;
+                self.picker.open = false;
+            } else if close {
+                self.picker.open = false;
+            }
+        }
+    }
+
     fn steps_window(&mut self, ctx: &Context) {
         if !self.steps_open {
             return;
         }
         let pal = self.palette();
+        let lang = self.lang();
         let scramble = &self.scramble_moves;
         let moves = &self.user_moves;
         let mut open = true;
-        Window::new("步骤")
+        Window::new(t(lang, "Moves", "步骤"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -870,19 +1444,21 @@ impl Cubex {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(4., 6.);
-                        ui.label(
-                            RichText::new(format!("打乱步骤 · {}", scramble.len()))
-                                .size(13.5)
-                                .color(pal.ink),
-                        );
-                        token_flow(ui, &pal, scramble, false);
+                        let scramble_title = if lang.zh() {
+                            format!("打乱步骤 · {}", scramble.len())
+                        } else {
+                            format!("Scramble moves · {}", scramble.len())
+                        };
+                        ui.label(RichText::new(scramble_title).size(13.5).color(pal.ink));
+                        token_flow(ui, &pal, lang, scramble, false);
                         ui.add_space(8.);
-                        ui.label(
-                            RichText::new(format!("我的步骤 · {}", moves.len()))
-                                .size(13.5)
-                                .color(pal.ink),
-                        );
-                        token_flow(ui, &pal, moves, true);
+                        let moves_title = if lang.zh() {
+                            format!("我的步骤 · {}", moves.len())
+                        } else {
+                            format!("Your moves · {}", moves.len())
+                        };
+                        ui.label(RichText::new(moves_title).size(13.5).color(pal.ink));
+                        token_flow(ui, &pal, lang, moves, true);
                     });
             });
         self.steps_open = open;
@@ -898,6 +1474,7 @@ impl Cubex {
 
     fn placeholder_page(&self, ui: &mut Ui, r: Rect, title: &str) {
         let pal = self.palette();
+        let lang = self.lang();
         let p = ui.painter().with_clip_rect(r);
         label(
             &p,
@@ -907,11 +1484,22 @@ impl Cubex {
             22.,
             pal.ink,
         );
-        label(&p, r.center(), Align2::CENTER_CENTER, "暂未开放", 14., pal.muted);
+        label(
+            &p,
+            r.center(),
+            Align2::CENTER_CENTER,
+            t(lang, "Coming soon", "暂未开放"),
+            14.,
+            pal.muted,
+        );
     }
 
     fn settings_page(&mut self, ui: &mut Ui, r: Rect) {
         let pal = self.palette();
+        let lang = self.lang();
+        let mut lang_set = lang;
+        let mut hide_axes = self.settings.appearance.hide_axes;
+        let mut scramble_ratio = self.settings.appearance.scramble_ratio;
         let mut draft = self.settings.draft.take();
         let configs = self.settings.ai_configs.clone();
         let metadata_note = self.settings.metadata_notice.clone();
@@ -941,13 +1529,17 @@ impl Cubex {
                         ui.vertical(|ui| {
                             ui.set_width((full_w - side * 2.).min(720.));
                             ui.spacing_mut().item_spacing = vec2(8., 8.);
-                            ui.label(RichText::new("设置").size(24.).color(pal.ink));
+                            ui.label(
+                                RichText::new(t(lang, "Settings", "设置"))
+                                    .size(24.)
+                                    .color(pal.ink),
+                            );
                             ui.add_space(6.);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8., 8.);
                                 for (tab, name) in [
-                                    (SettingsTab::General, "常规"),
-                                    (SettingsTab::Appearance, "外观"),
+                                    (SettingsTab::General, t(lang, "General", "常规")),
+                                    (SettingsTab::Appearance, t(lang, "Appearance", "外观")),
                                 ] {
                                     let selected = next_tab == tab;
                                     if custom_button(
@@ -972,7 +1564,153 @@ impl Cubex {
                             ui.add_space(10.);
 
                             if next_tab == SettingsTab::General {
-                            ui.label(RichText::new("魔方元数据").size(15.).color(pal.ink));
+                            ui.label(
+                                RichText::new(t(lang, "Language", "语言"))
+                                    .size(15.)
+                                    .color(pal.ink),
+                            );
+                            Frame::NONE
+                                .fill(pal.surface)
+                                .stroke(Stroke::new(1.0_f32, pal.line))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(18, 16))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "Interface and puzzle name language",
+                                            "界面与魔方名称的显示语言",
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                        for (value, name) in [(Lang::En, "English"), (Lang::Zh, "中文")] {
+                                            let selected = lang_set == value;
+                                            if custom_button(
+                                                ui,
+                                                vec2(104., 32.),
+                                                name,
+                                                None,
+                                                if selected {
+                                                    BtnKind::Primary
+                                                } else {
+                                                    BtnKind::Secondary
+                                                },
+                                                true,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                lang_set = value;
+                                            }
+                                        }
+                                    });
+                                });
+
+                            ui.add_space(14.);
+                            ui.label(
+                                RichText::new(t(
+                                    lang,
+                                    "Scramble length",
+                                    "打乱步数比",
+                                ))
+                                .size(15.)
+                                .color(pal.ink),
+                            );
+                            Frame::NONE
+                                .fill(pal.surface)
+                                .stroke(Stroke::new(1.0_f32, pal.line))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(18, 16))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Ratio to piece count",
+                                                "相对于零件数量的比例",
+                                            ))
+                                            .size(14.)
+                                            .color(pal.ink),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{:.2} ×",
+                                                        scramble_ratio
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.muted),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "Scramble turns are pieces × ratio (at least 20).",
+                                            "打乱步数 = 零件数量 × 比例（至少 20 步）。",
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.muted),
+                                    );
+                                    ui.add_space(4.);
+                                    ui.spacing_mut().slider_width =
+                                        (ui.available_width() - 8.).max(80.);
+                                    ui.add(
+                                        Slider::new(&mut scramble_ratio, 0.2..=2.0)
+                                            .show_value(false)
+                                            .trailing_fill(true),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(t(lang, "Shorter", "更短"))
+                                                .size(11.5)
+                                                .color(pal.muted),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(t(lang, "Longer", "更长"))
+                                                        .size(11.5)
+                                                        .color(pal.muted),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            if custom_button(
+                                                ui,
+                                                vec2(96., 30.),
+                                                t(lang, "Reset", "恢复默认"),
+                                                None,
+                                                BtnKind::Secondary,
+                                                true,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                scramble_ratio = default_scramble_ratio();
+                                            }
+                                        },
+                                    );
+                                });
+
+                            ui.add_space(14.);
+                            ui.label(
+                                RichText::new(t(lang, "Puzzle metadata", "魔方元数据"))
+                                    .size(15.)
+                                    .color(pal.ink),
+                            );
                             Frame::NONE
                                 .fill(pal.surface)
                                 .stroke(Stroke::new(1.0_f32, pal.line))
@@ -994,21 +1732,29 @@ impl Cubex {
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing = vec2(0., 2.);
                                             ui.label(
-                                                RichText::new("导入魔方元数据")
-                                                    .size(14.)
-                                                    .color(pal.ink),
+                                                RichText::new(t(
+                                                    lang,
+                                                    "Import puzzle metadata",
+                                                    "导入魔方元数据",
+                                                ))
+                                                .size(14.)
+                                                .color(pal.ink),
                                             );
                                             ui.label(
-                                                RichText::new("JSON 元数据目录")
-                                                    .size(12.)
-                                                    .color(pal.muted),
+                                                RichText::new(t(
+                                                    lang,
+                                                    "JSON metadata catalog",
+                                                    "JSON 元数据目录",
+                                                ))
+                                                .size(12.)
+                                                .color(pal.muted),
                                             );
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if custom_button(
                                                 ui,
                                                 vec2(96., 32.),
-                                                "选择文件",
+                                                t(lang, "Choose file", "选择文件"),
                                                 None,
                                                 BtnKind::Secondary,
                                                 true,
@@ -1028,13 +1774,17 @@ impl Cubex {
 
                             ui.add_space(14.);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("AI 配置").size(15.).color(pal.ink));
+                                ui.label(
+                                    RichText::new(t(lang, "AI configs", "AI 配置"))
+                                        .size(15.)
+                                        .color(pal.ink),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if draft.is_none()
                                         && custom_button(
                                             ui,
                                             vec2(112., 32.),
-                                            "添加配置",
+                                            t(lang, "Add config", "添加配置"),
                                             Some(Icon::Plus),
                                             BtnKind::Primary,
                                             true,
@@ -1057,15 +1807,15 @@ impl Cubex {
                                         ui.spacing_mut().item_spacing = vec2(6., 6.);
                                         ui.label(
                                             RichText::new(if d.editing.is_some() {
-                                                "编辑配置"
+                                                t(lang, "Edit config", "编辑配置")
                                             } else {
-                                                "新建配置"
+                                                t(lang, "New config", "新建配置")
                                             })
                                             .size(14.)
                                             .color(pal.ink),
                                         );
                                         ui.add_space(2.);
-                                        field_label(ui, "接口地址", &pal);
+                                        field_label(ui, t(lang, "Endpoint URL", "接口地址"), &pal);
                                         let url_id = ui.make_persistent_id("ai_url");
                                         let url_resp = ui.add(
                                             TextEdit::singleline(&mut d.base_url)
@@ -1082,7 +1832,7 @@ impl Cubex {
                                         if url_resp.changed() {
                                             d.error = None;
                                         }
-                                        field_label(ui, "模型", &pal);
+                                        field_label(ui, t(lang, "Model", "模型"), &pal);
                                         let model_resp = ui.add(
                                             TextEdit::singleline(&mut d.model)
                                                 .id(ui.make_persistent_id("ai_model"))
@@ -1101,7 +1851,11 @@ impl Cubex {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
-                                                    let text = if d.show_key { "隐藏" } else { "显示" };
+                                                    let text = if d.show_key {
+                                                        t(lang, "Hide", "隐藏")
+                                                    } else {
+                                                        t(lang, "Show", "显示")
+                                                    };
                                                     let btn = Button::new(
                                                         RichText::new(text)
                                                             .size(12.)
@@ -1127,14 +1881,18 @@ impl Cubex {
                                             d.error = None;
                                         }
                                         ui.add_space(2.);
-                                        field_label(ui, "思考等级（可选）", &pal);
+                                        field_label(
+                                            ui,
+                                            t(lang, "Reasoning level (optional)", "思考等级（可选）"),
+                                            &pal,
+                                        );
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing = vec2(6., 6.);
                                             for (value, name) in [
-                                                (None, "不设置"),
-                                                (Some("low"), "低"),
-                                                (Some("medium"), "中"),
-                                                (Some("high"), "高"),
+                                                (None, t(lang, "Default", "不设置")),
+                                                (Some("low"), t(lang, "Low", "低")),
+                                                (Some("medium"), t(lang, "Medium", "中")),
+                                                (Some("high"), t(lang, "High", "高")),
                                             ] {
                                                 let selected = d.reasoning.as_deref() == value;
                                                 let resp = custom_button(
@@ -1167,7 +1925,7 @@ impl Cubex {
                                             if custom_button(
                                                 ui,
                                                 vec2(72., 34.),
-                                                "保存",
+                                                t(lang, "Save", "保存"),
                                                 None,
                                                 BtnKind::Primary,
                                                 true,
@@ -1181,7 +1939,7 @@ impl Cubex {
                                             if custom_button(
                                                 ui,
                                                 vec2(72., 34.),
-                                                "取消",
+                                                t(lang, "Cancel", "取消"),
                                                 None,
                                                 BtnKind::Secondary,
                                                 true,
@@ -1204,9 +1962,13 @@ impl Cubex {
                                     .show(ui, |ui| {
                                         ui.vertical_centered(|ui| {
                                             ui.label(
-                                                RichText::new("暂无 AI 配置")
-                                                    .size(13.)
-                                                    .color(pal.muted),
+                                                RichText::new(t(
+                                                    lang,
+                                                    "No AI configs yet",
+                                                    "暂无 AI 配置",
+                                                ))
+                                                .size(13.)
+                                                .color(pal.muted),
                                             );
                                         });
                                     });
@@ -1235,8 +1997,12 @@ impl Cubex {
                                                         );
                                                         let mut meta = cfg.base_url.clone();
                                                         if let Some(r) = &cfg.reasoning {
-                                                            meta.push_str("  ·  思考 ");
-                                                            meta.push_str(reasoning_name(r));
+                                                            meta.push_str(t(
+                                                                lang,
+                                                                "  ·  Reasoning ",
+                                                                "  ·  思考 ",
+                                                            ));
+                                                            meta.push_str(reasoning_name(lang, r));
                                                         }
                                                         ui.add(
                                                             egui::Label::new(
@@ -1254,7 +2020,7 @@ impl Cubex {
                                                         if icon_button(
                                                             ui,
                                                             Icon::Trash,
-                                                            "删除",
+                                                            t(lang, "Delete", "删除"),
                                                             &pal,
                                                         ) {
                                                             delete_id = Some(cfg.id);
@@ -1262,7 +2028,7 @@ impl Cubex {
                                                         if icon_button(
                                                             ui,
                                                             Icon::Edit,
-                                                            "编辑",
+                                                            t(lang, "Edit", "编辑"),
                                                             &pal,
                                                         ) {
                                                             edit_id = Some(cfg.id);
@@ -1276,13 +2042,21 @@ impl Cubex {
 
                             if let Some(msg) = &save_note {
                                 ui.label(
-                                    RichText::new(format!("保存失败：{msg}"))
+                                    RichText::new(if lang.zh() {
+                                        format!("保存失败：{msg}")
+                                    } else {
+                                        format!("Save failed: {msg}")
+                                    })
                                         .size(12.5)
                                         .color(pal.accent),
                                 );
                             }
                             } else {
-                                ui.label(RichText::new("魔方外观").size(15.).color(pal.ink));
+                                ui.label(
+                                    RichText::new(t(lang, "Orientation", "方向指示"))
+                                        .size(15.)
+                                        .color(pal.ink),
+                                );
                                 Frame::NONE
                                     .fill(pal.surface)
                                     .stroke(Stroke::new(1.0_f32, pal.line))
@@ -1292,9 +2066,76 @@ impl Cubex {
                                         ui.spacing_mut().item_spacing = vec2(8., 8.);
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new("切割线深浅")
-                                                    .size(14.)
-                                                    .color(pal.ink),
+                                                RichText::new(t(
+                                                    lang,
+                                                    "Hide orientation axes (UFR)",
+                                                    "隐藏方向轴（UFR）",
+                                                ))
+                                                .size(14.)
+                                                .color(pal.ink),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let on = !hide_axes;
+                                                    let label_text = if hide_axes {
+                                                        t(lang, "Hidden", "已隐藏")
+                                                    } else {
+                                                        t(lang, "Shown", "显示")
+                                                    };
+                                                    if custom_button(
+                                                        ui,
+                                                        vec2(92., 30.),
+                                                        label_text,
+                                                        None,
+                                                        if on {
+                                                            BtnKind::Secondary
+                                                        } else {
+                                                            BtnKind::Primary
+                                                        },
+                                                        true,
+                                                        &pal,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        hide_axes = !hide_axes;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Hide the R / U / F axis guide on the puzzle stage.",
+                                                "隐藏魔方舞台右上角的 R / U / F 方向轴。",
+                                            ))
+                                            .size(12.5)
+                                            .color(pal.muted),
+                                        );
+                                    });
+
+                                ui.add_space(14.);
+                                ui.label(
+                                    RichText::new(t(lang, "Puzzle appearance", "魔方外观"))
+                                        .size(15.)
+                                        .color(pal.ink),
+                                );
+                                Frame::NONE
+                                    .fill(pal.surface)
+                                    .stroke(Stroke::new(1.0_f32, pal.line))
+                                    .corner_radius(4)
+                                    .inner_margin(Margin::symmetric(18, 16))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(t(
+                                                    lang,
+                                                    "Cut line contrast",
+                                                    "切割线深浅",
+                                                ))
+                                                .size(14.)
+                                                .color(pal.ink),
                                             );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -1313,9 +2154,13 @@ impl Cubex {
                                             );
                                         });
                                         ui.label(
-                                            RichText::new("调整魔方贴纸之间切割线的明显程度")
-                                                .size(12.5)
-                                                .color(pal.muted),
+                                            RichText::new(t(
+                                                lang,
+                                                "Adjust how visible the cut lines between stickers are.",
+                                                "调整魔方贴纸之间切割线的明显程度",
+                                            ))
+                                            .size(12.5)
+                                            .color(pal.muted),
                                         );
                                         ui.add_space(4.);
                                         ui.spacing_mut().slider_width =
@@ -1330,7 +2175,7 @@ impl Cubex {
                                         }
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new("不明显")
+                                                RichText::new(t(lang, "Subtle", "不明显"))
                                                     .size(11.5)
                                                     .color(pal.muted),
                                             );
@@ -1338,7 +2183,7 @@ impl Cubex {
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        RichText::new("明显")
+                                                        RichText::new(t(lang, "Strong", "明显"))
                                                             .size(11.5)
                                                             .color(pal.muted),
                                                     );
@@ -1352,7 +2197,7 @@ impl Cubex {
                                                 if custom_button(
                                                     ui,
                                                     vec2(96., 30.),
-                                                    "恢复默认",
+                                                    t(lang, "Reset defaults", "恢复默认"),
                                                     None,
                                                     BtnKind::Secondary,
                                                     true,
@@ -1367,7 +2212,11 @@ impl Cubex {
                                     });
                                 if let Some(msg) = &appearance_note {
                                     ui.label(
-                                        RichText::new(format!("保存失败：{msg}"))
+                                        RichText::new(if lang.zh() {
+                                            format!("保存失败：{msg}")
+                                        } else {
+                                            format!("Save failed: {msg}")
+                                        })
                                             .size(12.5)
                                             .color(pal.accent),
                                     );
@@ -1385,12 +2234,24 @@ impl Cubex {
             cut_lines = default_cut_lines();
             cut_changed = true;
         }
-        self.settings.appearance.cut_lines = cut_lines.clamp(0., 1.);
-        if cut_changed {
+        let appearance = &mut self.settings.appearance;
+        let changed = cut_changed
+            || appearance.hide_axes != hide_axes
+            || (appearance.scramble_ratio - scramble_ratio).abs() > 1e-6
+            || appearance.lang != lang_set;
+        appearance.cut_lines = cut_lines.clamp(0., 1.);
+        appearance.hide_axes = hide_axes;
+        appearance.scramble_ratio = scramble_ratio.clamp(0.2, 2.);
+        appearance.lang = lang_set;
+        if changed {
             self.persist_appearance();
         }
         if metadata_clicked {
-            self.settings.metadata_notice = Some("导入功能尚未接入".into());
+            self.settings.metadata_notice = Some(if lang.zh() {
+                "导入功能尚未接入".into()
+            } else {
+                "Import is not available yet".into()
+            });
         }
         if let Some(id) = delete_id {
             self.settings.ai_configs.retain(|c| c.id != id);
@@ -1432,7 +2293,11 @@ impl Cubex {
             let model = d.model.trim().to_string();
             let api_key = d.api_key.trim().to_string();
             if base_url.is_empty() || model.is_empty() || api_key.is_empty() {
-                d.error = Some("请填写接口地址、模型和 API Key".into());
+                d.error = Some(if lang.zh() {
+                    "请填写接口地址、模型和 API Key".into()
+                } else {
+                    "Fill in the endpoint, model and API key".into()
+                });
             } else {
                 if let Some(id) = d.editing {
                     if let Some(cfg) = self.settings.ai_configs.iter_mut().find(|c| c.id == id) {
@@ -1464,10 +2329,20 @@ fn field_label(ui: &mut Ui, text: &str, pal: &Palette) {
     ui.label(RichText::new(text).size(12.5).color(pal.muted));
 }
 
-fn token_flow(ui: &mut Ui, pal: &Palette, moves: &[String], highlight_last: bool) {
+fn token_flow(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    moves: &[String],
+    highlight_last: bool,
+) {
     if moves.is_empty() {
         ui.add_space(2.);
-        ui.label(RichText::new("暂无步骤").size(12.5).color(pal.muted));
+        ui.label(
+            RichText::new(t(lang, "No moves yet", "暂无步骤"))
+                .size(12.5)
+                .color(pal.muted),
+        );
         ui.add_space(2.);
         return;
     }
@@ -1572,8 +2447,16 @@ impl eframe::App for Cubex {
                 );
                 match self.page {
                     Page::Simulator => self.simulator(ui, content, now),
-                    Page::Agent => self.placeholder_page(ui, content, "Agent 模式"),
-                    Page::Race => self.placeholder_page(ui, content, "多 Agent 竞速"),
+                    Page::Agent => self.placeholder_page(
+                        ui,
+                        content,
+                        t(self.lang(), "Agent Mode", "Agent 模式"),
+                    ),
+                    Page::Race => self.placeholder_page(
+                        ui,
+                        content,
+                        t(self.lang(), "Multi-Agent Race", "多 Agent 竞速"),
+                    ),
                                                 Page::Settings => self.settings_page(ui, content),
                 }
             });
@@ -1581,6 +2464,7 @@ impl eframe::App for Cubex {
         if self.page == Page::Simulator {
             self.steps_window(ctx);
         }
+        self.cube_picker(ctx);
 
         if self.phase == Phase::Playing
             || self.phase == Phase::Scrambling

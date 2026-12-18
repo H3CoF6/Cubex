@@ -93,8 +93,15 @@ struct CatalogMeta {
 
 pub struct CatalogEntry {
     pub source: String,
+    /// Original English puzzle name.
     pub name: String,
+    /// Localized Chinese puzzle name.
+    pub name_zh: String,
+    /// Original English menu path.
     pub menu: String,
+    /// Localized Chinese menu path.
+    pub menu_zh: String,
+    pub category: &'static str,
     pub search: String,
     pub definition: String,
 }
@@ -120,22 +127,33 @@ pub fn catalog_entries() -> &'static [CatalogEntry] {
             .into_iter()
             .zip(definitions)
             .map(|(meta, definition)| {
-                let name = zh.get(&meta.name).unwrap_or(&meta.name).clone();
-                let menu = meta
+                let name_zh = zh.get(&meta.name).unwrap_or(&meta.name).clone();
+                let menu_zh = meta
                     .menu
                     .split(" / ")
                     .map(|part| zh.get(part.trim()).map_or(part, String::as_str))
                     .collect::<Vec<_>>()
                     .join(" / ");
+                let top = meta.menu.split(" / ").next().unwrap_or("").trim();
+                let category = if top.eq_ignore_ascii_case("cubic") {
+                    "cubic"
+                } else if top.eq_ignore_ascii_case("other cubes") {
+                    "other_cubes"
+                } else {
+                    "other_forms"
+                };
                 CatalogEntry {
                     search: format!(
-                        "{name} {menu} {} {} {} {} {}",
-                        meta.name, meta.menu, meta.source, meta.inventor, meta.keywords
+                        "{} {} {} {} {} {} {}",
+                        name_zh, meta.name, menu_zh, meta.menu, meta.source, meta.inventor, meta.keywords
                     )
                     .to_lowercase(),
                     source: meta.source,
-                    name,
-                    menu,
+                    name: meta.name,
+                    name_zh,
+                    menu: meta.menu,
+                    menu_zh,
+                    category,
                     definition,
                 }
             })
