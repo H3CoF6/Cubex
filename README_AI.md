@@ -20,6 +20,71 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 
 界面内嵌基于思源黑体的中文字体子集 CubexCN，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。
 
+## Agent 自主复原与调试
+
+在项目根目录运行 `python3 tools/agent.py --length 3 --seed 42`。首次启动会构建 Rust 的 observe 示例。使用 Python 3 标准库，读取环境变量 `DEEPSEEK_API_KEY` 或在终端隐藏输入。模型是官方 DeepSeek Flash，开启思考。每次运行会产生 API 费用。三阶默认随机打乱三步，相邻步不同轴。指定种子可以重现初始局面，也能用 `--setup F U R2` 指定宿主动作。其他魔方需指定初始动作，例如 `--puzzle puppet --setup u`。
+
+每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。模型没有文件、网页、求解器或回放接口。默认上限为 `--calls 10 --actions 40 --tokens 32000 --per-call 16384`。后两项是整局和单次生成的 token 上限，包括思考，输入另计。截断的回复不会执行。
+
+目录 `.local/agent` 可通过 `--home` 更换。不同实验组可以用不同目录隔离记忆。SQLite 笔记库 `notes.db` 按全局、魔方种类和单局隔离。模型可以使用 `note_create`、`note_update`、`note_read`、`note_delete` 和 `note_list`。标题与摘要由模型写，默认显示最近 16 篇目录，最多两篇可置顶显示正文。普通正文按需读取，读取结果在下一轮可见。
+
+每局打印对应的 `runs/<局号>` 目录。日志含图片、提示词、笔记和模型响应，保留在本地。排查某轮时先看对应编号目录。
+
+| 文件 | 记录内容 |
+|---|---|
+| host.json、result.json | 仅宿主可见的打乱与预算、最终判定和用量 |
+| frames/ | 实际图片，编号按渲染顺序递增 |
+| 001/request.json | 发送前保存的完整请求体，含系统提示词和 PNG 数据，不含认证头 |
+| 001/input.json、001/view.json | 易读的用户输入和观察图片相对路径 |
+| 001/response.json | 成功收到的 API 响应，含模型原文、停止原因和用量 |
+| 001/events.json、001/timing.json | 实际执行的动作、回执、图片或错误，以及本轮耗时 |
+
+运行 `cargo build --example observe` 后用 `python3 -B -m unittest discover -s tools -p test_agent.py` 离线验证循环与笔记读写。
+
+## Agent 图片观察
+
+在项目根目录启动无窗口的单局会话。下面的示例先由宿主做一次 `u`，然后查看傀儡的操作图、比较两种握法、试转并复原。每行命令返回一行 JSON，`image` 指向 512 × 512 的 PNG。可在每次收到结果后再发送下一行。
+
+```sh
+cargo run -q --example observe -- puppet target/puppet-demo u <<'EOF'
+{"op":"look"}
+{"op":"controls"}
+{"op":"grip","name":"U"}
+{"op":"grip","name":"u"}
+{"op":"turn","name":"R'"}
+{"op":"turn","name":"u'"}
+EOF
+```
+
+参数依次是魔方 ID、输出目录、可选的初始动作列表。可选 `3x3`、`puppet`、`bagua`、`pyraminx`、`megaminx` 等，完整列表见 `cubex::cubes()`。重复使用目录会覆盖同名图片。初始动作只给宿主，模型只接收图片和回执内容，宿主读取图片后可以去掉路径。Rust 宿主也可直接调用 `cubex::observation::Table::apply` 取得 PNG 字节和回执。
+
+| op | 其他字段 | 返回画面及行为 |
+|---|---|---|
+| look | | 当前视角的正交投影，保留切缝和贴纸图案 |
+| reference | | 同视角的模型初态，供对照，局面不变 |
+| controls | | 每条轴标一个代表动作，箭头表示该动作在画面中的方向。`axes` 按图中标签列出同轴记号，包含可能受阻的动作 |
+| grip | name | 选区保持原色，其他区域变暗。方向按当前画面标为 cw、ccw 或 edge_on，侧对转轴时直箭头表示近侧的运动方向。返回角度或停位步数 |
+| along | name | 正对动作轴，回到标准倍率，适合核对方向 |
+| orbit | yaw, pitch | 相对当前视角转动，单位为度。正值分别向右、向上观察，重新居中 |
+| opposite | | 水平绕到背面 |
+| zoom | x, y, factor | 把当前图中归一化坐标 (x, y) 移到中心，左上角为 (0,0)，右下角为 (1,1)，绝对倍率 1 到 6 |
+| reset_view | | 恢复默认相机 |
+| turn | name | 在同一局面真实试转一次，用原视角返回结果。`outcome` 为 applied 或 blocked |
+
+几何命令与上表共用同一局面。模型使用几何命令和通用观察命令，旧式动作名供宿主使用。
+
+| op | 其他字段 | 行为 |
+|---|---|---|
+| axes | | 显示当前可见轴端和正转箭头，列出各轴的区域与标称角度或卡位，包含可能受阻的握法 |
+| face | axis, side | 正对轴的正端 1 或负端 -1 |
+| hold | axis, region, degrees 或 steps | 预览指定握法，图中箭头按当前视角显示 |
+| twist | 同上 | 实际尝试旋转，成功时返回带符号的实际角度 |
+| sheet | | 三阶固定六面图，上排为上、前、右，下排为下、后、左，保留交互相机 |
+
+例如 `{"op":"twist","axis":"A","region":1,"steps":-1}`。从正端看正角度为顺时针。固定角度的区域可用 ±1 步指定相应方向最小角度。三阶 A、B、C 正端依次指向右、上、前，区域 1、2、3 从正端排到负端。异形魔方从各自初始结构编号，旋转后标记随轴移动。使用 hold 核对区域。
+
+`solved` 始终描述当前实际局面。操作名区分大小写，按原记号执行，调整视角后不改名。握持显示请求的空间切层，可能切过一整块，也可能有其他层会跟着转。只有 `turn` 和 `twist` 会判断机械限制和联动。每次请求独立选择显示方式，预览之后仍需明确传入转动记号。未知动作和无效参数返回 `error`，后续命令仍可继续。
+
 ## pCubes 元数据
 
 从项目根目录运行以下命令，用 Python 3.8+ 标准库导出 UTF-8 JSON 目录。

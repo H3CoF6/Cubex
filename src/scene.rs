@@ -487,6 +487,15 @@ impl Scene {
         }
         Self(faces, cam, origin, scale)
     }
+    fn on_plane(&self, hit: Hit, p: Pos2) -> V {
+        // Intersect the orthographic picking ray with the actual face plane.
+        let delta = (p - self.2) / self.3;
+        let camera = self.1.q.inverse();
+        let start = camera * V::new(delta.x as f64, -delta.y as f64, 0.);
+        let ray = camera * V::Z;
+        let depth = (hit.point - start).dot(hit.normal) / ray.dot(hit.normal);
+        start + depth * ray
+    }
     pub fn pick(&self, p: Pos2) -> Option<Hit> {
         self.0.iter().rev().find_map(|poly| {
             let hit = poly.hit?;
@@ -502,17 +511,9 @@ impl Scene {
                 }
             }
             let inside = !(pos && neg);
-            inside.then(|| {
-                // Intersect the orthographic picking ray with the actual face plane.
-                let delta = (p - self.2) / self.3;
-                let camera = self.1.q.inverse();
-                let start = camera * V::new(delta.x as f64, -delta.y as f64, 0.);
-                let ray = camera * V::Z;
-                let depth = (hit.point - start).dot(hit.normal) / ray.dot(hit.normal);
-                Hit {
-                    point: start + depth * ray,
-                    ..hit
-                }
+            inside.then(|| Hit {
+                point: self.on_plane(hit, p),
+                ..hit
             })
         })
     }
@@ -530,30 +531,90 @@ impl Scene {
         self.raster(size)?.encode_png().map_err(|e| e.to_string())
     }
     pub fn raster(&self, size: u32) -> Result<Pixmap, String> {
+        self.raster_grip(size, None)
+    }
+
+    /// Clip the visible face at the requested planes. This also handles a
+    /// cut running right through one large sticker on a bandaged puzzle.
+    pub(crate) fn raster_grip(
+        &self,
+        size: u32,
+        grip: Option<&cubex_core::assembly::Grip>,
+    ) -> Result<Pixmap, String> {
         let mut image = Pixmap::new(size, size).ok_or("Invalid image size")?;
+        let mut face = None;
         for poly in &self.0 {
-            let mut path = PathBuilder::new();
-            path.move_to(poly.points[0].x, poly.points[0].y);
-            for p in &poly.points[1..] {
-                path.line_to(p.x, p.y);
+            // Each face starts with its pick polygon, followed by its decals.
+            if poly.hit.is_some() {
+                face = poly.hit;
             }
-            path.close();
-            let mut paint = Paint::default();
-            let [r, g, b, a] = poly.color.to_array();
-            paint.set_color_rgba8(r, g, b, a);
-            if let Some(path) = path.finish() {
-                image.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+            if let (Some(g), Some(hit)) = (grip, face) {
+                let distance = |p| (self.on_plane(hit, p) - g.pivot).dot(g.axis);
+                if !g.bands.iter().any(|&(lo, hi)| {
+                    poly.points.iter().all(|&p| {
+                        let d = distance(p);
+                        d >= lo - 1e-7 && d <= hi + 1e-7
+                    })
+                }) {
+                    fill(&mut image, &poly.points, tint(poly.color, 0.28));
+                    for &(lo, hi) in &g.bands {
+                        let mut points = poly.points.clone();
+                        if lo.is_finite() {
+                            points = clip(&points, |p| distance(p) - lo);
+                        }
+                        if hi.is_finite() {
+                            points = clip(&points, |p| hi - distance(p));
+                        }
+                        fill(&mut image, &points, poly.color);
+                    }
+                    continue;
+                }
             }
+            fill(&mut image, &poly.points, poly.color);
         }
         Ok(image)
     }
 }
+
+fn fill(image: &mut Pixmap, points: &[Pos2], color: Color) {
+    if points.len() < 3 {
+        return;
+    }
+    let mut path = PathBuilder::new();
+    path.move_to(points[0].x, points[0].y);
+    for p in &points[1..] {
+        path.line_to(p.x, p.y);
+    }
+    path.close();
+    let mut paint = Paint::default();
+    let [r, g, b, a] = color.to_array();
+    paint.set_color_rgba8(r, g, b, a);
+    if let Some(path) = path.finish() {
+        image.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+// Intersect a convex screen polygon with one half of a layer plane.
+fn clip(points: &[Pos2], distance: impl Fn(Pos2) -> f64) -> Vec<Pos2> {
+    let mut clipped = Vec::new();
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let (d, e) = (distance(a), distance(b));
+        if (d >= 0.) != (e >= 0.) {
+            clipped.push(a.lerp(b, (d / (d - e)) as f32));
+        }
+        if e >= 0. {
+            clipped.push(b);
+        }
+    }
+    clipped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
