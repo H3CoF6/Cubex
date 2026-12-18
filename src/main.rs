@@ -721,9 +721,6 @@ fn check_catalog() -> i32 {
         let home = is_home(&board);
         let mut verified = false;
         for name in board.scramble_options() {
-            if name.ends_with('\'') {
-                continue;
-            }
             let Some(moved) = board.attempt(&name) else {
                 continue;
             };

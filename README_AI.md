@@ -246,6 +246,6 @@ python3 -B tools/import_pcubes.py ../pCubes/Puzzles --geometry > .local/catalog.
 python3 -B tools/build_catalog.py .local/catalog.json assets/pcubes_catalog.json.gz
 ```
 
-`build_catalog.py` 会去掉已有内置精选条目的重复模型，以及初态所有转动都被挡住的 Orbo 和 Rainbow Ball - Large。运行 `tools/self_check.sh [../pCubes/Puzzles]` 可一次完成 Python 单元测试、完整目录试转逆转检查，以及桌面目录逐项加载、首步转动、逆转回初态的检查；传入 Puzzles 目录时会先重新生成目录，否则使用已有的 `.local/catalog.json`。也可以单独运行 `cargo run -q -- --check-catalog` 检查打包的桌面目录。
+`build_catalog.py` 会去掉已有内置精选条目的重复模型，以及 41 个不保留的模型：2 个所有转动都被挡住、9 个 `CheckSavedStates` 没有保存状态、30 个初态同色多向。当前桌面目录 5768 项。运行 `tools/self_check.sh [../pCubes/Puzzles]` 可一次完成 Python 单元测试、完整目录试转逆转检查，以及桌面目录逐项加载、首步转动、逆转回初态的检查；传入 Puzzles 目录时会先重新生成目录，否则使用已有的 `.local/catalog.json`。也可以单独运行 `cargo run -q -- --check-catalog` 检查打包的桌面目录。
 
 运行 `cargo run --release -q -- --audit-desktop > desktop-audit.jsonl` 可检查打包目录。每行记录来源、名称和 issues，存在待检查项时退出码为 1。默认视角下检查非空画面，按 8 像素间距采样拾取和普通拖动，验证一次可执行拖动能带动命中零件并逆转。另用固定种子执行六步桌面打乱，逐步逆转并检查机械归位和复原标志。采样未命中可能与视角有关。通过检查仅代表该路径成功，遮挡、全部转轴和完整打乱仍需专项验证。

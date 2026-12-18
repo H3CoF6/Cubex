@@ -183,6 +183,15 @@ impl Assembly {
             {
                 return Err("invalid saved sticker geometry");
             }
+            // Stickers of parts hidden before finishing have no surface slot.
+            let visible: Vec<_> = stickers
+                .iter()
+                .filter(|s| self.goal.stickers.iter().any(|t| s.same_slot(*t)))
+                .copied()
+                .collect();
+            if !visible.is_empty() {
+                stickers = visible;
+            }
             stickers.sort_by(|a, b| a.center.x.total_cmp(&b.center.x));
             let mut overlapping = false;
             for (i, s) in stickers.iter().enumerate() {

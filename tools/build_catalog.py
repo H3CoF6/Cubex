@@ -26,10 +26,55 @@ BUILTIN = {
     "Cubic/3x3xN cube/3x3x4 Wallcube.xml",
 }
 
-# Cubex can load these models, but every move is blocked in the solved state.
+# Cubex can load these models, but they stay outside the desktop list.
+# - Every move is blocked in the solved state.
+# - CheckSavedStates has no saved state, so they never satisfy the goal.
+# - The default same-direction goal already conflicts in the initial state.
 EXCLUDE = {
-    "Other forms/Platonic solids/Dodecahedron/Edge Turning/Orbo.xml",
-    "Other forms/Platonic solids/Icosahedron/Edge turning/Rainbow Ball - Large.xml",
+    # No usable move.
+    "Other forms/Sphere/Cubic axes/Mozaika I.xml",
+    "Other forms/Sphere/Slide/Volleyball.xml",
+    # CheckSavedStates without SaveSolvedState.
+    "Cubic/Constrained/Corner Confusion/Edge Confusion Cube 1.xml",
+    "Cubic/Constrained/Corner Confusion/Edge Confusion Cube 2.xml",
+    "Other cubes/Unclassified/Maple Leaves Skewb Mirror.xml",
+    "Other forms/2d/Lemon Wheel.xml",
+    "Other forms/2d/Marble/Doppelkreis (3 colors).xml",
+    "Other forms/2d/Pleione/Pleione 49 (AC).xml",
+    "Other forms/2d/Pleione/Pleione 49.xml",
+    "Other forms/Catalan Solids/Rhombic Dodecahedron/Vertex Turning/Doderhombus Elite.xml",
+    "Other forms/Star/Core.xml",
+    # Same color faces multiple directions at the initial state.
+    "Cubic/Bandaged/Bandaged-3/Bicube AC.xml",
+    "Other cubes/Axis/Axis of Insanity.xml",
+    "Other cubes/Mixed/Edge-Vertex/Skewby Copter Plus.xml",
+    "Other cubes/Mixed/Fisher/Fisher pocket cube.xml",
+    "Other forms/2d/Matrioshka/Matrioshka 2.xml",
+    "Other forms/2d/Pleione/Pleione 56.xml",
+    "Other forms/2x2x2 variants/N64 2x2x2.xml",
+    "Other forms/Archimedean Solids/Truncated Dodecahedron Skewb.xml",
+    "Other forms/Archimedean Solids/Truncated Octahedron/Bubblimedean Inverse.xml",
+    "Other forms/Archimedean Solids/Truncated Octahedron/Bubblimedean.xml",
+    "Other forms/Catalan Truncated Solids/6-Truncated Triakis Tetrahedron/Jade Z.xml",
+    "Other forms/Chamfered/Masterdoderhombus Truncated.xml",
+    "Other forms/Dipyramid/Pentagonal/Fracture-10 Spiral.xml",
+    "Other forms/Dipyramid/Triangular/Diametric Hexahedron Pocket.xml",
+    "Other forms/Pillowed/Octahedron/Shadow Octahedron.xml",
+    "Other forms/Platonic solids/Dodecahedron/Face Turning/Multi-puzzles/Kilominx in a Kilominx Master in an Kilominx Elite.xml",
+    "Other forms/Platonic solids/Dodecahedron/Face Turning/Multi-puzzles/Kilominx in a Kilominx Master.xml",
+    "Other forms/Platonic solids/Dodecahedron/Face Turning/Multi-puzzles/Megaminx in a Gigaminx in a Teraminx.xml",
+    "Other forms/Platonic solids/Dodecahedron/Face Turning/Multi-puzzles/Megaminx in a Gigaminx.xml",
+    "Other forms/Platonic solids/Dodecahedron/Face Turning/Multi-puzzles/Megaminx in a Hectominx.xml",
+    "Other forms/Platonic solids/Octahedron/Vertex Turning/Cobblestone Octahedron.xml",
+    "Other forms/Prism/Hexagonal Prism/Hexaprism mirror.xml",
+    "Other forms/Prism/Octagonal Prism/Tower Cube.xml",
+    "Other forms/Prism/Triangular Prism/TriP Square-1.xml",
+    "Other forms/Skewb variants/Skewb Petrial.xml",
+    "Other forms/Square-1/Evil Umbrella.xml",
+    "Other forms/Unclassified/Enneoid.xml",
+    "Other forms/Unclassified/Heptoid.xml",
+    "Other forms/Unclassified/Shallow Diamond.xml",
+    "Other forms/Wheel/Wheel Cube/Hexacle Cube.xml",
 }
 
 
