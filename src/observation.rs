@@ -184,46 +184,129 @@ impl Table {
         self.session.is_solved()
     }
 
-    // Six independent, fixed views with no change to the interactive camera.
-    fn sheet(&self) -> Result<Frame, String> {
-        if !matches!(self.session.puzzle(), Board::Classic(_)) {
+    pub(crate) fn sheet_data(&self, render: bool, matrices: bool) -> Result<Frame, String> {
+        if !matches!(self.board(), Board::Classic(_)) {
             return Err("sheet is for 3x3".into());
         }
         let parts = self.session.observe();
         let n = self.size / 2;
-        let mut image = Pixmap::new(3 * n, 2 * n).ok_or("image allocation failed")?;
-        image.fill(tiny_skia::Color::from_rgba8(235, 240, 248, 255));
-        for (i, normal) in [V::Y, V::Z, V::X, -V::Y, -V::Z, -V::X]
-            .into_iter()
-            .enumerate()
-        {
-            let c = n as f32 / 2.;
+        let mut image = if render {
+            let mut img = Pixmap::new(3 * n, 2 * n).ok_or("image allocation failed")?;
+            img.fill(tiny_skia::Color::from_rgba8(235, 240, 248, 255));
+            Some(img)
+        } else {
+            None
+        };
+        let mut receipt =
+            json!({"rows":[["B+","C+","A+"],["B-","C-","A-"]],"solved":self.is_solved()});
+        if matrices {
+            receipt["legend"] = json!(
+                "R红 O橙 W白 Y黄 G绿 B蓝。faces 从上到下每行从左到右，edges 按上右下左排列。"
+            );
+        }
+        let faces = [
+            ("U", V::Y),
+            ("F", V::Z),
+            ("R", V::X),
+            ("D", -V::Y),
+            ("B", -V::Z),
+            ("L", -V::X),
+        ];
+        for (i, (name, normal)) in faces.into_iter().enumerate() {
             let camera = Camera {
                 q: along(normal),
                 zoom: 1.,
             };
-            let scene = Scene::new(
-                &parts,
-                camera,
-                pos2(c, c),
-                n as f32 * 0.29,
-                None,
-                &self.palette,
-            );
-            let panel = scene.raster_grip(n, None)?;
-            image.draw_pixmap(
-                (n * (i as u32 % 3)) as i32,
-                (n * (i as u32 / 3)) as i32,
-                panel.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
+            let edges = [V::Y, V::X, -V::Y, -V::X].map(|dir| {
+                faces
+                    .iter()
+                    .find(|(_, v)| (camera.q * *v).dot(dir) > 0.99)
+                    .unwrap()
+                    .0
+            });
+            if matrices {
+                let mut rows = [['?'; 3]; 3];
+                for part in &parts {
+                    for face in &part.solid.0 {
+                        if face.normal == normal
+                            && let Some(color) = face.sticker
+                        {
+                            let point = camera.q * part.solid.center();
+                            rows[(1. - point.y).round() as usize]
+                                [(1. + point.x).round() as usize] =
+                                ['R', 'O', 'W', 'Y', 'G', 'B'][color];
+                        }
+                    }
+                }
+                receipt["faces"][name] = json!(rows.map(|row| row.into_iter().collect::<String>()));
+                receipt["edges"][name] = json!(edges);
+            }
+            if let Some(img) = &mut image {
+                let c = n as f32 / 2.;
+                let scene = Scene::new(
+                    &parts,
+                    camera,
+                    pos2(c, c),
+                    n as f32 * 0.26,
+                    None,
+                    &self.palette,
+                );
+                let panel = scene.raster_grip(n, None)?;
+                let x = (n * (i as u32 % 3)) as i32;
+                let y = (n * (i as u32 / 3)) as i32;
+                img.draw_pixmap(
+                    x,
+                    y,
+                    panel.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+                let center = pos2(x as f32 + c, y as f32 + c);
+                markers::letter(img, center - vec2(0.88, 0.88) * c, name, c * 0.22);
+                for (edge, dir) in edges
+                    .into_iter()
+                    .zip([-Vec2::Y, Vec2::X, Vec2::Y, -Vec2::X])
+                {
+                    markers::letter(img, center + dir * (0.89 * c), edge, c * 0.15);
+                }
+            }
         }
         Ok(Frame {
-            png: image.encode_png().map_err(|e| e.to_string())?,
-            receipt: json!({"rows":[["B+","C+","A+"],["B-","C-","A-"]],"solved":self.session.is_solved()}),
+            png: match image {
+                Some(img) => img.encode_png().map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            },
+            receipt,
         })
+    }
+
+    pub(crate) fn twist(
+        &mut self,
+        axis: &str,
+        region: usize,
+        degrees: Option<f64>,
+        steps: Option<i32>,
+    ) -> Result<Value, String> {
+        let board = self.board();
+        let name = self.axes.resolve(board, axis, region, degrees, steps)?;
+        let angle = board
+            .plan(&name)
+            .ok()
+            .map(|p| (-p.angle.to_degrees() * 1e6).round() / 1e6);
+        let mut receipt = self.play(name);
+        if let Some(d) = angle {
+            receipt["degrees"] = json!(d);
+        }
+        Ok(receipt)
+    }
+
+    fn play(&mut self, name: String) -> Value {
+        let outcome = match self.session.play(name).outcome {
+            Outcome::Blocked => "blocked",
+            Outcome::Applied => "applied",
+        };
+        json!({"outcome":outcome,"solved":self.is_solved()})
     }
 
     pub fn apply(&mut self, command: Command) -> Result<Frame, String> {
@@ -233,9 +316,14 @@ impl Table {
         let mut controls = false;
         let mut geometry = false;
         let mut grip = None;
+        if matches!(&command, Command::Axes | Command::Hold { .. }) {
+            receipt["direction"] = json!(
+                "degrees 和 steps 符号始终相对轴正端，与 region 无关。正值从正端看顺时针，从负端看逆时针。"
+            );
+        }
         match command {
             Command::Look => (),
-            Command::Sheet => return self.sheet(),
+            Command::Sheet => return self.sheet_data(true, true),
             Command::Axes => {
                 controls = true;
                 geometry = true;
@@ -270,17 +358,7 @@ impl Table {
                 degrees,
                 steps,
             } => {
-                let board = self.session.puzzle();
-                let name = self.axes.resolve(board, &axis, region, degrees, steps)?;
-                let angle = board
-                    .plan(&name)
-                    .ok()
-                    .map(|p| (-p.angle.to_degrees() * 1e6).round() / 1e6);
-                let mut frame = self.apply(Command::Turn { name })?;
-                if let Some(d) = angle {
-                    frame.receipt["degrees"] = json!(d);
-                }
-                return Ok(frame);
+                receipt = self.twist(&axis, region, degrees, steps)?;
             }
             Command::Reference => reference = true,
             Command::Controls => controls = true,
@@ -342,11 +420,7 @@ impl Table {
                 if !self.session.puzzle().grips().contains_key(&name) {
                     return Err("unknown move".into());
                 }
-                let event = self.session.play(name);
-                receipt["outcome"] = json!(match event.outcome {
-                    Outcome::Blocked => "blocked",
-                    Outcome::Applied => "applied",
-                });
+                receipt = self.play(name);
             }
         }
         receipt["solved"] = json!(self.session.is_solved());

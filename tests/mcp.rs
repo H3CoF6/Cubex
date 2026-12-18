@@ -190,7 +190,7 @@ fn mcp_exposes_shared_tools_and_live_board() {
     let twist = call_tool(
         port,
         "twist",
-        json!({"axis": "A", "region": 1, "degrees": -90}),
+        json!({"axis": "A", "region": 1, "degrees": -90,"image":true}),
     );
     assert_eq!(twist["isError"], false);
     let receipt: Value =
@@ -207,7 +207,21 @@ fn mcp_exposes_shared_tools_and_live_board() {
             .any(|item| item["type"] == "image")
     );
     let shared = runtime.shared().unwrap();
-    call_tool(port, "twist", json!({"axis":"A","region":1,"degrees":90}));
+    let plain = call_tool(port, "twist", json!({"axis":"A","region":1,"degrees":90}));
+    assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+    assert_eq!(plain["structuredContent"]["changed"], true);
+    let sheet = call_tool(port, "sheet", json!({"mode":"text"}));
+    assert_eq!(sheet["content"].as_array().unwrap().len(), 1);
+    let data = &sheet["structuredContent"]["receipt"];
+    assert_eq!(data["faces"]["U"], json!(["WWG", "WWG", "WWG"]));
+    assert_eq!(data["faces"]["B"], json!(["WBB", "WBB", "WBB"]));
+    assert_eq!(data["edges"]["D"], json!(["F", "R", "B", "L"]));
+    assert_eq!(data["edges"]["L"], json!(["U", "F", "D", "B"]));
+    let image = call_tool(port, "sheet", json!({"mode":"image"}));
+    assert!(image["structuredContent"]["receipt"].get("faces").is_none());
+    let both = call_tool(port, "sheet", json!({}));
+    assert_eq!(both["content"][1]["data"], image["content"][1]["data"]);
+    assert_eq!(both["structuredContent"]["receipt"], *data);
     let (turn, pending) = shared.lock().unwrap().poll_ui_turn().unwrap();
     assert_eq!(turn.as_deref(), Some("R'"));
     let (turn, next) = shared.lock().unwrap().poll_ui_turn().unwrap();
@@ -217,6 +231,36 @@ fn mcp_exposes_shared_tools_and_live_board() {
     assert!(shared.lock().unwrap().poll_ui_board().unwrap().is_solved());
     assert!(pending.is_solved());
     assert!(runtime.error().is_none());
+
+    let l = json!({"axis":"A","region":3,"steps":-1});
+    let undo = json!({"axis":"A","region":3,"degrees":90});
+    let invalid = json!({"axis":"A","region":3,"degrees":45});
+    for moves in [vec![], vec![l.clone(); 9]] {
+        assert_eq!(
+            call_tool(port, "sequence", json!({"moves":moves}))["isError"],
+            true
+        );
+    }
+    let partial = call_tool(port, "sequence", json!({"moves":[l,invalid,undo]}));
+    assert_eq!(partial["isError"], true);
+    let receipt = &partial["structuredContent"]["receipt"];
+    assert_eq!(receipt["executed"], 1);
+    assert_eq!(receipt["failed_at"], 2);
+    assert_eq!(receipt["skipped"], 1);
+    assert_eq!(partial["content"].as_array().unwrap().len(), 1);
+    let batch = call_tool(
+        port,
+        "sequence",
+        json!({"moves":[l,undo,undo,l],"image":true}),
+    );
+    assert_eq!(batch["structuredContent"]["receipt"]["executed"], 3);
+    assert_eq!(batch["structuredContent"]["receipt"]["solved"], true);
+    assert_eq!(batch["content"].as_array().unwrap().len(), 2);
+    for expected in ["L", "L", "L'", "L'"] {
+        let (turn, _) = shared.lock().unwrap().poll_ui_turn().unwrap();
+        assert_eq!(turn.as_deref(), Some(expected));
+    }
+    assert!(shared.lock().unwrap().poll_ui_turn().is_none());
 
     // Notes use the same Notebook implementation and scoping semantics.
     let created = call_tool(
@@ -299,6 +343,28 @@ fn mcp_exposes_shared_tools_and_live_board() {
     assert_eq!(health["ok"], true);
     assert_eq!(health["solved"], false);
 
+    let puppet = Board::load(1);
+    let start = puppet.attempt(&"u".to_owned()).unwrap();
+    let mut blocked = false;
+    for axis in ["A", "B", "C"] {
+        for region in [1, 2] {
+            shared
+                .lock()
+                .unwrap()
+                .sync_from_ui(1, "puppet", &puppet, start.clone())
+                .unwrap();
+            let step = json!({"axis":axis,"region":region,"degrees":90});
+            let trial = call_tool(port, "sequence", json!({"moves":[step,step]}));
+            let receipt = &trial["structuredContent"]["receipt"];
+            if receipt["outcome"] == "blocked" && receipt["failed_at"] == 1 {
+                assert_eq!(receipt["skipped"], 1);
+                assert_eq!(trial["structuredContent"]["changed"], false);
+                assert!(shared.lock().unwrap().poll_ui_turn().is_none());
+                blocked = true;
+            }
+        }
+    }
+    assert!(blocked);
     runtime.mark_stopped(&config);
     assert!(!runtime.is_running());
     assert!(runtime.endpoint().is_none());

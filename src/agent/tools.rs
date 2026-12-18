@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub enum ToolKind {
     /// Camera or information tool; renders one PNG and does not change the cube.
     Observe,
-    /// Changes the cube position (or prefers a detent) and renders a PNG.
+    /// Single turn or MCP batch.
     Twist,
     /// Persistent note operation; returns JSON only.
     Note,
@@ -30,7 +30,11 @@ impl ToolSpec {
     }
 
     pub fn mcp_description(&self) -> String {
-        format!("{} {}", self.signature, self.description)
+        let mut description = format!("{} {}", self.signature, self.description);
+        if self.name == "twist" {
+            description.push_str("默认仅文本回执，image=true 附图。");
+        }
+        description
     }
 
     pub fn prompt_line(&self) -> String {
@@ -73,15 +77,25 @@ fn hold_schema() -> Value {
     )
 }
 
+fn image_option() -> Value {
+    json!({"type":"boolean","default":false,"description":"Include one final PNG"})
+}
 fn twist_schema() -> Value {
+    let mut schema = hold_schema();
+    schema["properties"]["image"] = image_option();
+    schema
+}
+pub const MAX_MOVES: usize = 8;
+fn sequence_schema() -> Value {
     object(
-        json!({
-            "axis": {"type": "string"},
-            "region": {"type": "integer", "minimum": 1},
-            "degrees": {"type": "number", "description": "Signed rotation angle; provide either degrees or steps"},
-            "steps": {"type": "integer", "description": "Signed detent steps; ±1 is one minimum step"}
-        }),
-        &["axis", "region"],
+        json!({"moves":{"type":"array","minItems":1,"maxItems":MAX_MOVES,"items":hold_schema()},"image":image_option()}),
+        &["moves"],
+    )
+}
+fn sheet_schema() -> Value {
+    object(
+        json!({"mode":{"type":"string","enum":["both","text","image"],"default":"both"}}),
+        &[],
     )
 }
 
@@ -150,25 +164,32 @@ fn note_update_schema() -> Value {
     )
 }
 
-static TOOLS: [ToolSpec; 16] = [
+static TOOLS: [ToolSpec; 17] = [
     ToolSpec {
         name: "twist",
         signature: "twist(axis,region,degrees)",
-        description: "转指定区域，从轴正端看正角度为顺时针，负端看相反。也可用 steps 替换 degrees，±1 是一个卡位或最小固定步长。",
+        description: "转指定区域。符号始终相对轴正端，与 region 无关。正值从正端看顺时针，从负端看逆时针。也可用 steps 替换 degrees，±1 是一个卡位或最小固定步长。",
         kind: ToolKind::Twist,
         schema: twist_schema,
     },
     ToolSpec {
+        name: "sequence",
+        signature: "sequence(moves,image=false)",
+        description: "依次执行 1–8 个 {axis,region,degrees 或 steps}，符号同 twist。受阻、出错或复原即停，保留成功步骤，failed_at 从 1 开始。image=true 附最后一张图。",
+        kind: ToolKind::Twist,
+        schema: sequence_schema,
+    },
+    ToolSpec {
         name: "axes",
         signature: "axes()",
-        description: "看轴端标记、正转箭头和区域表，列出各轴区域与标称角度或卡位，包含可能受阻的握法。",
+        description: "符号始终相对轴正端，与 region 无关。正值从正端看顺时针。看轴端标记、正转箭头和区域表，列出各轴区域与标称角度或卡位，包含可能受阻的握法。",
         kind: ToolKind::Observe,
         schema: no_args,
     },
     ToolSpec {
         name: "hold",
         signature: "hold(axis,region,degrees)",
-        description: "高亮指定握法，可用 steps 替换 degrees；图中箭头按当前视角显示。",
+        description: "符号始终相对轴正端，与 region 无关。负端看正值为逆时针。高亮指定握法，可用 steps 替换 degrees；图中箭头按当前视角显示。",
         kind: ToolKind::Observe,
         schema: hold_schema,
     },
@@ -181,10 +202,10 @@ static TOOLS: [ToolSpec; 16] = [
     },
     ToolSpec {
         name: "sheet",
-        signature: "sheet()",
-        description: "三阶固定六面正视图，转动后自动显示。上排从左到右为上、前、右，下排为下、后、左。前右后左四面均以顶面为上方，顶面图下边接前面，底面图上边接前面。",
+        signature: "sheet(mode)",
+        description: "三阶六面，mode 可选 text（颜色矩阵）、image（标注图）、both（默认图文）。上排 U F R，下排 D B L。每格左上角为面名，四边标相邻面。",
         kind: ToolKind::Observe,
-        schema: no_args,
+        schema: sheet_schema,
     },
     ToolSpec {
         name: "look",
@@ -278,12 +299,15 @@ pub const PROMPT_HEADER: &str = r#"你在真实模拟器里玩魔方。目标是
 动作格式如下，括号里的参数写成同级 JSON 字段。例如 {"op":"face","axis":"B","side":1}。
 "#;
 
-pub const CLASSIC: &str = "标准三阶。轴 A 正端朝右，B 朝上，C 朝前。region 1 是正端外层，2 中层，3 负端外层。degrees 可选 ±90、±180。相机不影响编号。";
+pub const CLASSIC: &str = "标准三阶。轴 A 正端朝右，B 朝上，C 朝前。region 1 是正端外层，2 中层，3 负端外层。degrees 可选 ±90、±180。相机不影响编号。R U F 分别为 A1 B1 C1 的 +90°，L D B 分别为 A3 B3 C3 的 -90°。";
 
 /// Build the internal player prompt directly from the shared tool registry.
 pub fn prompt(puzzle: &str) -> String {
     let mut text = String::from(PROMPT_HEADER);
     for tool in list() {
+        if tool.name == "sequence" {
+            continue;
+        }
         text.push_str(&tool.prompt_line());
         text.push('\n');
     }

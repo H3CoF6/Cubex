@@ -99,8 +99,22 @@ pub(super) fn draw(
         CYAN,
         0.,
     );
+    draw_text(image, center + vec2(0., 4. * u), name, 24. * u, LIGHT);
+}
+
+pub(super) fn letter(image: &mut Pixmap, center: Pos2, name: &str, height: f32) {
+    draw_text(image, center, name, height, DARK);
+}
+fn draw_text(image: &mut Pixmap, center: Pos2, name: &str, height: f32, color: [u8; 3]) {
+    let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR).unwrap();
+    let font = font.as_scaled(height);
+    let w = name
+        .chars()
+        .map(|c| font.h_advance(font.glyph_id(c)))
+        .sum::<f32>();
+    let size = image.width();
     let mut x = center.x - w * 0.5;
-    let y = center.y + 0.5 * (font.ascent() + font.descent()) + 4. * u;
+    let y = center.y + 0.5 * (font.ascent() + font.descent());
     for c in name.chars() {
         let id = font.glyph_id(c);
         if let Some(g) = font.outline_glyph(id.with_scale_and_position(font.scale(), point(x, y))) {
@@ -109,8 +123,13 @@ pub(super) fn draw(
                 let x = (origin.x + dx as f32) as u32;
                 let y = (origin.y + dy as f32) as u32;
                 if x < image.width() && y < image.height() {
-                    let [r, g, b] = DARK.map(|c| (c as f32 + (255 - c) as f32 * a) as u8);
-                    image.pixels_mut()[(y * size as u32 + x) as usize] =
+                    let pixel = image.pixels()[(y * size + x) as usize];
+                    let mut rgb = [pixel.red(), pixel.green(), pixel.blue()];
+                    for (value, target) in rgb.iter_mut().zip(color) {
+                        *value = (*value as f32 * (1. - a) + target as f32 * a) as u8;
+                    }
+                    let [r, g, b] = rgb;
+                    image.pixels_mut()[(y * size + x) as usize] =
                         PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
                 }
             });

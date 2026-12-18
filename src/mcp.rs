@@ -155,26 +155,39 @@ impl McpState {
     }
 
     fn instructions(&self) -> String {
-        tools::prompt(&self.puzzle)
+        let mut text = String::from(
+            "工具直接操作桌面当前局面。单步用 twist，批量用 sequence，默认仅文本回执。\n",
+        );
+        for tool in tools::list() {
+            text.push_str(&tool.mcp_description());
+            text.push('\n');
+        }
+        if self.puzzle == "3x3" {
+            text.push_str(tools::CLASSIC);
+        } else {
+            text.push_str(&self.puzzle);
+        }
+        text
     }
 
     fn call_tool(&mut self, arguments: &Map<String, Value>, name: &str) -> ToolResponse {
         let mut action = arguments.clone();
         action.insert("op".into(), Value::String(name.to_owned()));
-        let response = self.toolbox.apply(&action);
-        if response.changed {
-            // If the desktop fell behind, snap to this board and animate
-            // subsequent turns from there. Keep snapshot memory bounded.
-            let turn = if self.pending_ui.len() >= 32 {
-                self.pending_ui.clear();
-                None
-            } else {
-                self.toolbox.table().last_turn().map(str::to_owned)
-            };
-            self.pending_ui
-                .push_back((turn, self.toolbox.board().clone()));
+        if !matches!(name, "twist" | "sequence") {
+            return self.toolbox.apply(&action);
         }
-        response
+        let pending = &mut self.pending_ui;
+        self.toolbox
+            .turns(&action, name == "sequence", false, |table| {
+                // Bound the animation backlog when clients outpace the UI.
+                let turn = if pending.len() >= 32 {
+                    pending.clear();
+                    None
+                } else {
+                    table.last_turn().map(str::to_owned)
+                };
+                pending.push_back((turn, table.board().clone()));
+            })
     }
 
     fn tools_list(&self) -> Value {
@@ -196,7 +209,7 @@ impl McpState {
             "resources": [
                 {
                     "uri": "cubex://agent/instructions",
-                    "name": "Internal player instructions",
+                    "name": "MCP tool instructions",
                     "description": "Exact system prompt used by the internal headless cubex-agent for the current puzzle.",
                     "mimeType": "text/plain"
                 },
@@ -338,10 +351,10 @@ fn handle_tool_call(state: &mut McpState, params: &Value) -> Result<Value, (i64,
         }));
     }
     let mut result = json!({"content": content, "isError": has_error});
-    if let Some(view) = response.view {
+    if response.view.is_some() || matches!(name, "twist" | "sequence") {
         result["structuredContent"] = json!({
             "receipt": response.receipt,
-            "view": view,
+            "view": response.view,
             "changed": response.changed
         });
     }

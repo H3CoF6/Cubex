@@ -58,7 +58,11 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 }
 ```
 
-MCP 的 `tools/list`、参数 JSON Schema 和内部 cubex-agent 的系统提示共用 `src/agent/tools.rs` 的工具注册表，执行都经过 `src/agent/toolbox.rs` 的 `Toolbox`，因此没有两套工具定义。工具与内部玩家一致：`twist`、`axes`、`hold`、`face`、`sheet`、`look`、`reference`、`opposite`、`orbit`、`zoom`、`reset_view` 以及 `note_create`、`note_read`、`note_update`、`note_delete`、`note_list`。观察和试转结果同时返回文本回执（与内部 agent 收到的 JSON 字段相同）和 PNG 图片内容；三阶 `twist` 与内部玩家一样自动返回六面图，`structuredContent` 附带 `view` 和 `changed`。笔记使用配置目录的 `mcp-notes.db`，按 `global`、`puzzle`、`game` 作用域隔离。资源 `cubex://agent/instructions` 返回当前魔方对应的内部玩家系统提示词，`cubex://puzzle/current` 返回当前魔方 ID、序号和复原状态。
+MCP 的 `tools/list` 和内部玩家共用 `src/agent/tools.rs` 注册表。外部客户端可直接调用 `sequence`，内部玩家继续使用每轮的 `actions`。资源 `cubex://agent/instructions` 提供当前魔方的 MCP 调用说明，`cubex://puzzle/current` 返回魔方 ID、序号和复原状态。笔记保存在配置目录的 `mcp-notes.db`，按 `global`、`puzzle`、`game` 隔离。
+
+- `twist` 和 `sequence` 默认仅返回 JSON 回执，传 `"image":true` 附一张最终图（三阶为六面图）。`structuredContent.changed` 表示至少成功转动了一步。
+- `sequence` 接受 1–8 步，例如 `{"moves":[{"axis":"A","region":1,"degrees":90},{"axis":"A","region":3,"steps":-1}]}`。每步任选 degrees 或 steps，符号始终以轴正端为准。示例对应三阶 R、L。遇到受阻、参数错误或复原立即停止，保留成功步骤。回执包含 executed、total、skipped、solved，失败时附从 1 开始的 failed_at 和 failed_move。skipped 只统计未尝试的后续步骤。
+- 三阶 `sheet` 接受 `{"mode":"text"}`、`{"mode":"image"}` 或默认的 `{"mode":"both"}`。faces 为每面三行颜色字符串，edges 依次给出上、右、下、左的相邻面。图中左上角标面名，四边标相邻面。
 
 以后给内部玩家新增观察类工具时，只需修改 `Command` 并在 `ToolSpec` 注册表中加入一项，内部提示词与 MCP 的 `tools/list` 就会同步更新；实现细节继续由共享的 `Toolbox` 和观察表承担。运行 `cargo test --test mcp` 可离线验证握手、工具列表、实时局面双向同步、图片返回、笔记和资源读取。
 

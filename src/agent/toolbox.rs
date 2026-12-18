@@ -106,7 +106,8 @@ impl Toolbox {
         };
         match spec.kind {
             ToolKind::Observe => self.observe(&op, action),
-            ToolKind::Twist => self.twist(action),
+            ToolKind::Twist if op == "twist" => self.turns(action, false, true, |_| {}),
+            ToolKind::Twist => ToolResponse::error("use individual twist actions in the player"),
             ToolKind::Note => match self.notes.apply(action) {
                 Ok(receipt) => ToolResponse {
                     receipt,
@@ -126,6 +127,29 @@ impl Toolbox {
     }
 
     fn observe(&mut self, op: &str, action: &Map<String, Value>) -> ToolResponse {
+        if op == "sheet" {
+            if action.keys().any(|k| !matches!(k.as_str(), "op" | "mode")) {
+                return ToolResponse::error("unknown sheet parameter");
+            }
+            let mode = match action.get("mode") {
+                None => "both",
+                Some(Value::String(mode)) if matches!(mode.as_str(), "text" | "image" | "both") => {
+                    mode.as_str()
+                }
+                _ => return ToolResponse::error("expected mode text, image or both"),
+            };
+            return match self.table.sheet_data(mode != "text", mode != "image") {
+                Err(error) => ToolResponse::error(error),
+                Ok(frame) => ToolResponse {
+                    receipt: frame.receipt.clone(),
+                    view: Some(
+                        json!({"op":"sheet","rows":frame.receipt["rows"],"solved":frame.receipt["solved"]}),
+                    ),
+                    frame: (mode != "text").then_some(frame),
+                    changed: false,
+                },
+            };
+        }
         match self.command(action) {
             Ok(frame) => ToolResponse {
                 view: Some(view_for(op, &frame.receipt)),
@@ -137,31 +161,92 @@ impl Toolbox {
         }
     }
 
-    fn twist(&mut self, action: &Map<String, Value>) -> ToolResponse {
-        let frame = match self.command(action) {
-            Ok(frame) => frame,
-            Err(error) => return ToolResponse::error(error),
+    pub(crate) fn turns(
+        &mut self,
+        action: &Map<String, Value>,
+        batch: bool,
+        default_image: bool,
+        mut applied: impl FnMut(&Table),
+    ) -> ToolResponse {
+        let image = match action.get("image") {
+            None => default_image,
+            Some(Value::Bool(flag)) => *flag,
+            _ => return ToolResponse::error("image must be boolean"),
         };
-        let receipt = frame.receipt.clone();
-        let changed = receipt.get("outcome").and_then(Value::as_str) == Some("applied");
-        // Classic 3x3 always refreshes the fixed six-face sheet after a twist.
-        if self.classic && receipt.get("error").is_none() {
-            let mut sheet = Map::new();
-            sheet.insert("op".into(), json!("sheet"));
-            if let Ok(sheet_frame) = self.command(&sheet) {
-                return ToolResponse {
-                    view: Some(view_for("sheet", &sheet_frame.receipt)),
-                    receipt,
-                    frame: Some(sheet_frame),
-                    changed,
-                };
+        let mut args = action.clone();
+        args.remove("op");
+        args.remove("image");
+        let moves = if batch {
+            match args.remove("moves") {
+                Some(Value::Array(moves))
+                    if args.is_empty() && (1..=tools::MAX_MOVES).contains(&moves.len()) =>
+                {
+                    moves
+                }
+                _ => return ToolResponse::error("expected moves array of 1–8 twists"),
+            }
+        } else {
+            vec![Value::Object(args)]
+        };
+        let mut executed = 0;
+        let mut receipt = json!({});
+        for movement in &moves {
+            let result = serde_json::from_value::<Move>(movement.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|m| self.table.twist(&m.axis, m.region, m.degrees, m.steps));
+            receipt = match result {
+                Ok(r) => r,
+                Err(error) => json!({"error":error,"solved":self.is_solved()}),
+            };
+            if receipt["outcome"] != "applied" {
+                if batch {
+                    receipt["failed_at"] = json!(executed + 1);
+                    receipt["failed_move"] = movement.clone();
+                }
+                break;
+            }
+            executed += 1;
+            applied(&self.table);
+            if self.is_solved() {
+                break;
             }
         }
-        ToolResponse {
-            view: Some(view_for("twist", &receipt)),
-            receipt,
-            frame: Some(frame),
-            changed,
+        if batch {
+            receipt.as_object_mut().unwrap().remove("degrees");
+            receipt["executed"] = json!(executed);
+            receipt["total"] = json!(moves.len());
+            receipt["skipped"] =
+                json!(moves.len() - executed - usize::from(receipt.get("failed_at").is_some()));
         }
+        let mut response = ToolResponse {
+            receipt,
+            changed: executed > 0,
+            frame: None,
+            view: None,
+        };
+        if image {
+            let (op, command) = if self.classic {
+                ("sheet", Command::Sheet)
+            } else {
+                ("look", Command::Look)
+            };
+            match self.table.apply(command) {
+                Ok(frame) => {
+                    response.view = Some(view_for(op, &frame.receipt));
+                    response.frame = Some(frame);
+                }
+                Err(error) => response.receipt["image_error"] = json!(error),
+            }
+        }
+        response
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    axis: String,
+    region: usize,
+    degrees: Option<f64>,
+    steps: Option<i32>,
 }
