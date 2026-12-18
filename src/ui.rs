@@ -550,32 +550,8 @@ impl Cubex {
             if let Some(d) = &mut self.drag {
                 let delta = pos - d.start;
                 if let Some(hit) = d.hit {
-                    if delta.length() > 6. || d.locked.is_some() {
-                        if d.locked.is_none() {
-                            d.locked = hit.drag_axis(
-                                self.cam,
-                                delta,
-                                &self.session.puzzle().drag_axes(),
-                            );
-                        }
-                        if let Some((axis, tangent)) = d.locked {
-                            let distance = delta.dot(tangent) / (scale * 1.25);
-                            let half = ui.input(|i| i.key_down(Key::Space));
-                            let board = self.session.puzzle();
-                            self.preview = None;
-                            self.blocked = None;
-                            if let Some(name) = board.drag_name(axis, hit.point, distance > 0., half) {
-                                match board.plan(&name) {
-                                    Ok(path) if path.moving.contains(&hit.part) => {
-                                        let angle = path.angle * f64::from(distance.abs().min(1.));
-                                        self.preview = Some((path, angle));
-                                    }
-                                    Ok(_) => {}
-                                    Err(reason) => self.blocked = Some((name, reason)),
-                                }
-                            }
-                        }
-                    }
+                    let half = ui.input(|i| i.key_down(Key::Space));
+                    self.drag_turn(hit, delta, scale, half);
                 } else {
                     self.cam.orbit(delta);
                     d.start = pos;
@@ -585,12 +561,8 @@ impl Cubex {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         }
-        if !ptr.any_down()
-            && self.drag.take().is_some()
-            && let Some((path, angle)) = self.preview.take()
-        {
-            let commit = angle.abs() > 0.43;
-            self.start_animation(path, angle, now, commit);
+        if !ptr.any_down() && self.drag.take().is_some() {
+            self.release_drag(now);
         }
 
         for i in 0..18 {
@@ -623,8 +595,12 @@ impl Cubex {
             );
         }
         if let Some((name, reason)) = &self.blocked {
+            let contact;
             let why = match reason {
-                Block::Contact { .. } => "Collision",
+                Block::Contact { angle, .. } => {
+                    contact = format!("Collision · {:.1}°", angle.abs().to_degrees());
+                    &contact
+                }
                 Block::Straddles { .. } => "Bandaged",
                 Block::WholePuzzle => "Whole puzzle",
                 Block::FixedLayer { .. } => "Fixed layer",

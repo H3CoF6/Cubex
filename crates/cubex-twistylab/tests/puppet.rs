@@ -81,6 +81,12 @@ fn geometry_matches_every_directed_move_along_the_solve() {
                 };
                 let expected = reference.preview(&action);
                 let got = assembly.preview(&notation);
+                if matches!(got, Err(Physical::Contact { .. })) {
+                    let trace = assembly.trace(&notation).unwrap();
+                    let quarter = format!("{base}{}", if steps > 0 { "'" } else { "" });
+                    let prefix = assembly.plan(&quarter).ok().map(|p| (quarter, p.angle));
+                    assert_eq!(trace.stop, prefix, "after {step} moves, {notation}");
+                }
                 assert!(
                     matches!(
                         (&expected, &got),
@@ -105,6 +111,29 @@ fn geometry_matches_every_directed_move_along_the_solve() {
         assembly = assembly.attempt(&key).unwrap();
     }
     assert!(assembly.is_solved());
+}
+
+#[test]
+fn directed_contact_at_and_between_stops() {
+    let home = puppet(CODE).unwrap().solved();
+    let u = home.attempt(&"u".into()).unwrap();
+    let uf = u.attempt(&"f".into()).unwrap();
+    let early = uf.trace("u'").unwrap();
+    assert!(
+        matches!(early.contact, Some(Physical::Contact { angle, .. })
+        if (angle.to_degrees() - 31.367).abs() < 0.001)
+    );
+    assert!(early.stop.is_none());
+    let ufr = uf.attempt(&"r".into()).unwrap();
+    for (name, stop) in [("r2", "r"), ("r2'", "r'"), ("F2", "F")] {
+        let trace = ufr.trace(name).unwrap();
+        assert!(trace.contact.is_some());
+        assert_eq!(
+            trace.stop,
+            Some((stop.into(), ufr.plan(stop).unwrap().angle))
+        );
+        assert!(ufr.attempt(&name.into()).is_none());
+    }
 }
 
 #[test]

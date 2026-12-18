@@ -133,7 +133,93 @@ pub enum Phase {
 pub struct Drag {
     pub start: Pos2,
     pub hit: Option<Hit>,
-    pub locked: Option<(usize, Vec2)>,
+    locked: Option<DragAxis>,
+}
+
+#[derive(Clone, Copy)]
+struct DragAxis {
+    axis: usize,
+    tangent: Vec2,
+    puppet_layer: Option<i8>,
+}
+
+impl DragAxis {
+    fn pick(board: &Board, hit: Hit, cam: Camera, delta: Vec2) -> Option<Self> {
+        let axes = board.drag_axes();
+        let Board::Puppet(assembly) = board else {
+            let (axis, tangent) = hit.drag_axis(cam, delta, &axes)?;
+            return Some(Self {
+                axis,
+                tangent,
+                puppet_layer: None,
+            });
+        };
+        // An overhang can lie outside its own layer. Test the picked body
+        // against the mechanism, preferring a single slice when it can move.
+        let mut best = None;
+        let mut score = 0.72;
+        let direction = delta.normalized();
+        for (axis, normal, pivot) in axes {
+            let velocity = cam.vector(normal.cross(hit.point - pivot));
+            if velocity.length() < 1e-5 {
+                continue;
+            }
+            let mut tangent = velocity.normalized();
+            let mut alignment = direction.dot(tangent).abs();
+            // A straight swipe along the sticker is also a natural gesture.
+            // Give it priority over a nearly parallel twist of the face.
+            let across = cam.vector(normal.cross(hit.normal));
+            if across.length() > 1e-5 && across.dot(velocity) > 0. {
+                let along_face = direction.dot(across.normalized()).abs();
+                if along_face > alignment {
+                    alignment = along_face;
+                    tangent = across.normalized();
+                }
+                alignment += 0.015;
+            }
+            if alignment <= score {
+                continue;
+            }
+            for layer in [1, -1] {
+                let name = board.key(
+                    Turn {
+                        axis,
+                        layer,
+                        quarters: 1,
+                    },
+                    false,
+                )?;
+                if assembly
+                    .select_turn(&name)
+                    .is_ok_and(|p| p.moving.contains(&hit.part))
+                {
+                    score = alignment;
+                    best = Some(Self {
+                        axis,
+                        tangent,
+                        puppet_layer: Some(layer),
+                    });
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    fn name(self, board: &Board, hit: Hit, positive: bool, half: bool) -> Option<String> {
+        if let Some(layer) = self.puppet_layer {
+            board.key(
+                Turn {
+                    axis: self.axis,
+                    layer,
+                    quarters: if positive { 1 } else { -1 },
+                },
+                half,
+            )
+        } else {
+            board.drag_name(self.axis, hit.point, positive, half)
+        }
+    }
 }
 
 const SCRAMBLE_SECONDS: f64 = 2.;
@@ -141,9 +227,31 @@ const SCRAMBLE_SECONDS: f64 = 2.;
 pub struct Animation {
     pub turn: Path,
     pub from: f64,
+    pub peak: f64,
     pub target: f64,
     pub started: f64,
     pub duration: f64,
+    pub rebound: f64,
+}
+
+impl Animation {
+    fn angle(&self, elapsed: f64) -> f64 {
+        let (from, to, time, duration) = if elapsed < self.duration {
+            (self.from, self.peak, elapsed, self.duration)
+        } else {
+            (
+                self.peak,
+                self.target,
+                elapsed - self.duration,
+                self.rebound,
+            )
+        };
+        if duration == 0. {
+            return to;
+        }
+        let t = (time / duration).clamp(0., 1.);
+        from + (to - from) * t * t * (3. - 2. * t)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -513,14 +621,94 @@ impl Cubex {
     }
 
     fn start_animation(&mut self, turn: Path, from: f64, now: f64, commit: bool) {
+        let peak = if commit { turn.limit() } else { 0. };
+        let target = if commit && turn.contact.is_some() {
+            turn.stop.as_ref().map_or(0., |s| s.1)
+        } else {
+            peak
+        };
+        let speed = if self.queue.is_empty() { 1. } else { 0.5 };
+        let duration = |delta: f64| {
+            if delta.abs() < 1e-8 {
+                0.
+            } else {
+                speed * (0.07 + 0.055 * delta.abs()).min(0.28)
+            }
+        };
         self.preview = Some((turn.clone(), from));
         self.animation = Some(Animation {
-            target: if commit { turn.angle } else { 0. },
+            peak,
+            target,
             turn,
             from,
             started: now,
-            duration: if self.queue.is_empty() { 0.15 } else { 0.075 },
+            duration: duration(peak - from),
+            rebound: duration(target - peak),
         });
+    }
+
+    fn drag_turn(&mut self, hit: Hit, delta: Vec2, scale: f32, half: bool) {
+        let drag = self.drag.as_mut().unwrap();
+        let board = self.session.puzzle();
+        if drag.locked.is_none() {
+            if delta.length() <= 6. {
+                return;
+            }
+            drag.locked = DragAxis::pick(board, hit, self.cam, delta);
+        }
+        let Some(lock) = drag.locked else { return };
+        let distance = delta.dot(lock.tangent) / (scale * 1.25);
+        let previous = self.preview.take();
+        self.blocked = None;
+        if distance == 0. {
+            return;
+        }
+        let Some(name) = lock.name(board, hit, distance > 0., half) else {
+            return;
+        };
+        // While the pointer follows one directed move the pose is unchanged.
+        // Reuse the sweep until the sign or requested move changes.
+        let path = match previous {
+            Some((path, _)) if path.name == name => path,
+            _ => match board.trace(&name) {
+                Ok(path) if path.moving.contains(&hit.part) => path,
+                Ok(_) => return,
+                Err(reason) => {
+                    self.blocked = Some((name, reason));
+                    return;
+                }
+            },
+        };
+        let requested = path.angle * f64::from(distance.abs().min(1.));
+        let angle = if requested.abs() >= path.limit().abs() {
+            self.blocked = path.contact.map(|reason| (name, reason));
+            path.limit()
+        } else {
+            requested
+        };
+        self.preview = Some((path, angle));
+    }
+
+    fn release_drag(&mut self, now: f64) {
+        let Some((mut path, angle)) = self.preview.take() else {
+            return;
+        };
+        let mut commit = angle.abs() > 0.43;
+        if path.contact.is_some() {
+            if angle.abs() >= path.limit().abs() {
+                commit = true;
+            } else {
+                // Releasing before contact must not push the piece into it.
+                path.contact = None;
+                if let Some((name, stop)) = path.stop.take() {
+                    path.name = name;
+                    path.angle = stop;
+                } else {
+                    commit = false;
+                }
+            }
+        }
+        self.start_animation(path, angle, now, commit);
     }
 
     fn enqueue_user(&mut self, turn: String) {
@@ -532,16 +720,21 @@ impl Cubex {
             return self.tick_scramble(now);
         }
         if let Some(anim) = &self.animation {
-            let u = ((now - anim.started) / anim.duration).clamp(0., 1.);
-            self.preview = Some((
-                anim.turn.clone(),
-                anim.from + (anim.target - anim.from) * (1. - (1. - u).powi(3)),
-            ));
-            if u >= 1. {
+            let elapsed = now - anim.started;
+            self.preview = Some((anim.turn.clone(), anim.angle(elapsed)));
+            if elapsed >= anim.duration
+                && let Some(reason) = anim.turn.contact
+            {
+                self.blocked = Some((anim.turn.name.clone(), reason));
+            }
+            if elapsed >= anim.duration + anim.rebound {
                 let anim = self.animation.take().unwrap();
                 self.preview = None;
+                if anim.turn.contact.is_some() && anim.target == 0. {
+                    self.session.play(anim.turn.name.clone());
+                }
                 if anim.target != 0. {
-                    let name = anim.turn.name;
+                    let name = anim.turn.stop.map_or(anim.turn.name, |s| s.0);
                     self.session.play(name.clone());
                     if self.phase == Phase::Playing {
                         self.user_moves.push(name);
@@ -556,7 +749,11 @@ impl Cubex {
         }
         if self.drag.is_none() && self.animation.is_none() {
             while let Some(queued) = self.queue.pop_front() {
-                match self.session.puzzle().plan(&queued) {
+                match self.session.puzzle().trace(&queued) {
+                    Ok(path) if path.limit() == 0. => {
+                        self.session.play(queued.clone());
+                        self.blocked = path.contact.map(|reason| (queued, reason));
+                    }
                     Ok(path) => {
                         self.blocked = None;
                         self.start_animation(path, 0., now, true);

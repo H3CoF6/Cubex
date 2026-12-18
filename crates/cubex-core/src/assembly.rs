@@ -67,7 +67,7 @@ pub struct LayerAxisView {
     pub distances: Vec<f64>,
 }
 
-/// The checked path in world coordinates, including any coupled layers.
+/// A selected path in world coordinates, including any coupled layers.
 #[derive(Debug)]
 pub struct TurnPlan {
     pub axis: V,
@@ -77,6 +77,13 @@ pub struct TurnPlan {
     pub layers: Vec<usize>,
     pub follow: bool,
     relative: Option<(usize, Vec<usize>)>,
+}
+
+#[derive(Debug)]
+pub struct TurnTrace {
+    pub plan: TurnPlan,
+    pub contact: Option<Block>,
+    pub stop: Option<(String, f64)>,
 }
 
 impl Pose {
@@ -291,13 +298,72 @@ impl Assembly {
             })
     }
 
+    /// Resolve layer membership for picking, without testing the sweep.
+    pub fn select_turn(&self, name: &str) -> Result<TurnPlan, Block> {
+        match &self.rules {
+            Some(rules) => self.select(rules, name),
+            None => self.strict(self.moves.get(name).ok_or(Block::UnknownTurn)?),
+        }
+    }
+
+    /// Only fully traversable moves can be committed by the session.
     pub fn plan(&self, name: &str) -> Result<TurnPlan, Block> {
-        let plan = match &self.rules {
-            Some(rules) => self.select(rules, name)?,
-            None => self.strict(self.moves.get(name).ok_or(Block::UnknownTurn)?)?,
-        };
+        let plan = self.select_turn(name)?;
         self.check_path(&plan)?;
         Ok(plan)
+    }
+
+    /// For interactive motion, retain the selected parts even when the path
+    /// ends in contact. The optional stop is a replayable prefix on this
+    /// same path, including a stop exactly at the onset of penetration.
+    pub fn trace(&self, name: &str) -> Result<TurnTrace, Block> {
+        let plan = self.select_turn(name)?;
+        let contact = self.check_path(&plan).err();
+        let mut stop = None;
+        if let Some(Block::Contact { angle, .. }) = contact
+            && angle.abs() > EPS
+        {
+            // Filter the catalog before recomputing any layer membership.
+            let strict = self.moves.iter().filter_map(|(key, t)| {
+                (t.axis == plan.axis
+                    && t.pivot == plan.pivot
+                    && t.angle.signum() == plan.angle.signum()
+                    && t.angle.abs() <= angle.abs() + EPS)
+                    .then_some(key)
+            });
+            let layered = self.rules.iter().flat_map(|rules| {
+                rules.moves.iter().filter_map(|(key, selection)| {
+                    (selection.axis == rules.moves[name].axis).then_some(key)
+                })
+            });
+            let mut best = 0.;
+            for key in strict.chain(layered) {
+                if key == name {
+                    continue;
+                }
+                let Ok(candidate) = self.select_turn(key) else {
+                    continue;
+                };
+                let distance = candidate.angle * plan.angle.signum();
+                if distance > best
+                    && distance <= angle.abs() + EPS
+                    && candidate.axis == plan.axis
+                    && candidate.pivot == plan.pivot
+                    && candidate.moving == plan.moving
+                    && candidate.relative == plan.relative
+                    && candidate.follow == plan.follow
+                    && (distance < angle.abs() - EPS || self.check_path(&candidate).is_ok())
+                {
+                    best = distance;
+                    stop = Some((key.clone(), candidate.angle));
+                }
+            }
+        }
+        Ok(TurnTrace {
+            plan,
+            contact,
+            stop,
+        })
     }
 
     fn strict(&self, t: &LayerTurn) -> Result<TurnPlan, Block> {

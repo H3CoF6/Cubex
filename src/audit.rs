@@ -38,7 +38,6 @@ fn interaction(board: &Board) -> Result<(), &'static str> {
     if !pixels.pixels().iter().any(|p| p.alpha() > 0) {
         return Err("empty_frame");
     }
-    let axes = board.drag_axes();
     let mut picked = false;
     let mut tried = std::collections::HashSet::new();
     for y in (4..256).step_by(8) {
@@ -48,11 +47,11 @@ fn interaction(board: &Board) -> Result<(), &'static str> {
             };
             picked = true;
             for delta in [Vec2::X, Vec2::Y, Vec2::splat(1.), egui::vec2(1., -1.)] {
-                let Some((axis, tangent)) = hit.drag_axis(cam, delta * 60., &axes) else {
+                let Some(lock) = DragAxis::pick(board, hit, cam, delta * 60.) else {
                     continue;
                 };
-                for positive in [tangent.dot(delta) > 0., tangent.dot(delta) < 0.] {
-                    let Some(name) = board.drag_name(axis, hit.point, positive, false) else {
+                for positive in [lock.tangent.dot(delta) > 0., lock.tangent.dot(delta) < 0.] {
+                    let Some(name) = lock.name(board, hit, positive, false) else {
                         continue;
                     };
                     if !tried.insert((hit.part, name.clone())) {

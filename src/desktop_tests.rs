@@ -40,6 +40,144 @@ fn puppet_paths_from_same_state() {
 }
 
 #[test]
+fn puppet_keyboard_rebounds_to_last_stop_and_replays() {
+    let mut app = Cubex::default();
+    app.select_cube(1);
+    play(&mut app, "u");
+    play(&mut app, "f'");
+    let expected = app.session.puzzle().attempt(&"R".into()).unwrap();
+    assert!(expected.attempt(&"R".into()).is_none());
+    app.phase = Phase::Playing;
+    app.enqueue_user("R2".into());
+    app.tick(0.);
+    let a = app.animation.as_ref().unwrap();
+    let (out, back) = (a.duration, a.rebound);
+    assert!(out > 0. && back > 0.);
+    app.tick(out * 0.5);
+    assert!(app.blocked.is_none());
+    app.tick(out);
+    let peak = app.preview.as_ref().unwrap().1.to_degrees();
+    assert!((peak + 148.633).abs() < 0.001);
+    assert!(matches!(app.blocked, Some((_, Block::Contact { .. }))));
+    app.tick(out + back * 0.5);
+    assert!((peak..-90.).contains(&app.preview.as_ref().unwrap().1.to_degrees()));
+    app.tick(1.);
+    assert_eq!(app.user_moves, ["R"]);
+    assert_eq!(app.session.events().len(), 3);
+    let mut replay = Session::new(Board::load(1));
+    for event in app.session.events() {
+        assert_eq!(replay.play(event.action.clone()), event);
+    }
+    for ((a, b), c) in app
+        .session
+        .observe()
+        .iter()
+        .zip(expected.observe())
+        .zip(replay.observe())
+    {
+        assert_eq!(a.solid, b.solid);
+        assert_eq!(a.solid, c.solid);
+    }
+}
+
+#[test]
+fn puppet_queue_continues_from_the_stop_at_contact() {
+    let mut app = Cubex::default();
+    app.select_cube(1);
+    play(&mut app, "u");
+    play(&mut app, "f");
+    play(&mut app, "r");
+    app.phase = Phase::Playing;
+    for name in ["r2'", "f'", "u'"] {
+        app.enqueue_user(name.into());
+    }
+    for frame in 0..=3 {
+        app.tick(frame as f64);
+    }
+    assert_eq!(app.user_moves, ["r'", "f'", "u'"]);
+    assert!(app.session.is_solved());
+    assert!(app.phase == Phase::Solved);
+}
+
+#[test]
+fn puppet_drag_clamps_only_at_contact_and_can_reverse() {
+    let mut app = Cubex::default();
+    app.select_cube(1);
+    play(&mut app, "u");
+    play(&mut app, "f'");
+    app.cam.q = DQuat::IDENTITY;
+    let scene = Scene::new(
+        &app.session.observe(),
+        app.cam,
+        Pos2::ZERO,
+        80.,
+        None,
+        &scene::PALETTE,
+    );
+    let hit = scene.pick(egui::pos2(80., 0.)).unwrap();
+    app.drag = Some(Drag {
+        start: Pos2::ZERO,
+        hit: Some(hit),
+        locked: None,
+    });
+    app.drag_turn(hit, -Vec2::Y * 100., 80., false);
+    let (path, angle) = app.preview.as_ref().unwrap();
+    assert_eq!(path.name, "R");
+    assert_eq!(angle.to_degrees(), -90.);
+    assert!(app.blocked.is_none());
+    app.drag_turn(hit, -Vec2::Y * 50., 80., true);
+    assert_eq!(app.preview.as_ref().unwrap().1.to_degrees(), -90.);
+    assert!(app.blocked.is_none());
+    app.drag_turn(hit, -Vec2::Y * 200., 80., true);
+    assert!((app.preview.as_ref().unwrap().1.to_degrees() + 148.633).abs() < 0.001);
+    assert!(app.blocked.is_some());
+    app.drag_turn(hit, Vec2::Y * 90., 80., false);
+    assert_eq!(app.preview.as_ref().unwrap().0.name, "R'");
+    app.drag_turn(hit, -Vec2::Y * 120., 80., true);
+    app.drag = None;
+    app.release_drag(0.);
+    app.tick(1.);
+    assert_eq!(app.session.events().last().unwrap().action, "R");
+    play(&mut app, "R'");
+    play(&mut app, "f");
+    play(&mut app, "u'");
+    assert!(app.session.is_solved());
+}
+
+#[test]
+fn puppet_bandaged_corner_drags_as_one_piece() {
+    let board = Board::load(1);
+    for cam in [
+        Camera::default(),
+        Camera {
+            q: DQuat::IDENTITY,
+            zoom: 1.,
+        },
+    ] {
+        let scene = Scene::new(
+            &board.observe(),
+            cam,
+            Pos2::ZERO,
+            80.,
+            None,
+            &scene::PALETTE,
+        );
+        for x in [0., 1.] {
+            let hit = scene
+                .pick(Pos2::ZERO + cam.vector(V::new(x, 1., 1.5)) * 80.)
+                .unwrap();
+            let delta = cam.vector(V::Y) * 40.;
+            let lock = DragAxis::pick(&board, hit, cam, delta).unwrap();
+            let name = lock
+                .name(&board, hit, lock.tangent.dot(delta) > 0., false)
+                .unwrap();
+            assert_eq!(name, "r");
+            assert!(board.plan(&name).unwrap().moving.contains(&hit.part));
+        }
+    }
+}
+
+#[test]
 fn wall_drag_and_keyboard_round_trip() {
     let mut app = Cubex::default();
     app.select_cube(2);

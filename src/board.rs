@@ -69,6 +69,17 @@ pub struct Path {
     pub axis: V,
     pub pivot: V,
     pub angle: f64,
+    pub contact: Option<Block>,
+    pub stop: Option<(String, f64)>,
+}
+
+impl Path {
+    pub fn limit(&self) -> f64 {
+        match self.contact {
+            Some(Block::Contact { angle, .. }) => angle,
+            _ => self.angle,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -320,6 +331,14 @@ impl Board {
     }
 
     pub fn plan(&self, name: &str) -> Result<Path, Block> {
+        let path = self.trace(name)?;
+        match path.contact {
+            Some(reason) => Err(reason),
+            None => Ok(path),
+        }
+    }
+
+    pub fn trace(&self, name: &str) -> Result<Path, Block> {
         match self {
             Self::Classic(c) => {
                 let t = Turn::parse(name).ok_or(Block::UnknownTurn)?;
@@ -335,26 +354,24 @@ impl Board {
                     axis: V::AXES[t.axis],
                     pivot: V::ZERO,
                     angle: t.angle(),
+                    contact: None,
+                    stop: None,
                 })
             }
-            Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => {
-                let p = a.plan(name)?;
-                Ok(Path {
-                    name: name.into(),
-                    moving: p.moving,
-                    axis: p.axis,
-                    pivot: p.pivot,
-                    angle: p.angle,
-                })
-            }
-            Self::Pcubes(p) => {
-                let plan = p.assembly.plan(name)?;
+            Self::Puppet(a)
+            | Self::Wall(a)
+            | Self::Bagua(a)
+            | Self::Pcubes(Pcubes { assembly: a, .. }) => {
+                let trace = a.trace(name)?;
+                let plan = trace.plan;
                 Ok(Path {
                     name: name.into(),
                     moving: plan.moving,
                     axis: plan.axis,
                     pivot: plan.pivot,
                     angle: plan.angle,
+                    contact: trace.contact,
+                    stop: trace.stop,
                 })
             }
         }
