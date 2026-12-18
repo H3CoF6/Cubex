@@ -2,11 +2,14 @@
 //! receives filtered observations, receipts and its own scoped notes.
 mod cli;
 mod notes;
+pub mod tools;
+pub mod toolbox;
 
 pub use cli::main as cli_main;
 pub use notes::Notebook;
+pub use toolbox::{ToolResponse, Toolbox};
 
-use crate::observation::{Command, Table};
+use crate::observation::Table;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -17,31 +20,6 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_MODEL: &str = "deepseek-flash";
-
-pub const SYSTEM: &str = r#"你在真实模拟器里玩魔方。目标是复原当前打乱局面，直接开始复原。按图片判断，模拟器验证成功后自动结束。
-只输出一个 JSON 对象 {"memo":"给下一轮自己的简短提醒","actions":[...]}，memo 最多200字。每轮1到8个动作，按顺序执行。出错、受阻或复原即中断序列。只看到最后一张图。每轮只保留近期动作回执和最后的提醒，可以主动读写笔记。
-动作格式如下，括号里的参数写成同级 JSON 字段。例如 {"op":"face","axis":"B","side":1}。
-twist(axis,region,degrees) 转指定区域，从轴正端看正角度为顺时针，负端看相反。也可用 steps 替换 degrees，±1 是一个卡位或最小固定步长。
-axes() 看轴端标记、正转箭头和区域表，列出的握法也可能被卡住。hold(axis,region,degrees) 高亮握法，也可用 steps。
-face(axis,side) 正对指定轴端，side 为 1 或 -1。look() 当前视角，reference() 同视角复原参考，opposite() 转到背面，orbit(yaw,pitch) 角度，zoom(x,y,factor) 归一化坐标及1到6倍，reset_view() 重置视角。
-note_create(title,summary,content,scope,pinned) 写笔记。标题≤60字，摘要≤120字，写清何时值得翻阅，正文≤2400字。scope 可选 game 本局、puzzle 同种魔方跨局（默认）、global 全部。pinned 默认 false，最多置顶两篇常显正文。
-note_read(id) 读全文，note_update(id,...) 局部改标题、摘要、正文或置顶，note_delete(id) 删除，note_list(offset) 翻目录，每页16条。目录自动显示第一页。笔记是自己写的，可能有错。"#;
-
-pub const CLASSIC: &str = r#"标准三阶。轴 A 正端朝右，B 朝上，C 朝前。region 1 是正端外层，2 中层，3 负端外层。degrees 可选 ±90、±180。相机不影响编号。
-sheet() 固定六面正视图，转动后自动显示。上排从左到右为上、前、右，下排为下、后、左。前右后左四面均以顶面为上方，顶面图下边接前面，底面图上边接前面。"#;
-
-const VIEWS: [&str; 10] = [
-    "sheet",
-    "look",
-    "axes",
-    "hold",
-    "face",
-    "orbit",
-    "opposite",
-    "zoom",
-    "reset_view",
-    "reference",
-];
 
 const RETRY: &str = "请在预算内尽快给出下一步 JSON，之后还有机会看图调整。";
 
@@ -256,11 +234,9 @@ pub fn complete_at(request: &Value, key: &str, base_url: &str) -> Result<Value, 
 }
 
 pub struct Player {
-    table: Table,
-    notes: Notebook,
+    toolbox: Toolbox,
     run_dir: PathBuf,
     attempt: usize,
-    classic: bool,
     system: String,
     recent: VecDeque<Value>,
     memo: String,
@@ -282,20 +258,11 @@ impl Player {
     ) -> Result<Self, String> {
         fs::create_dir_all(run_dir.join("frames")).map_err(|e| e.to_string())?;
         let classic = puzzle == "3x3";
-        let system = format!(
-            "{SYSTEM}\n{}",
-            if classic {
-                CLASSIC.to_owned()
-            } else {
-                format!("当前魔方 {puzzle}")
-            }
-        );
+        let system = tools::prompt(puzzle);
         let mut player = Self {
-            table,
-            notes,
+            toolbox: Toolbox::new(table, notes, puzzle),
             run_dir,
             attempt: 0,
-            classic,
             system,
             recent: VecDeque::new(),
             memo: String::new(),
@@ -316,7 +283,7 @@ impl Player {
             .as_object()
             .ok_or_else(|| "internal command".to_owned())?
             .clone();
-        player.observe(&initial);
+        player.record(&initial);
         Ok(player)
     }
 
@@ -328,6 +295,10 @@ impl Player {
         &self.view
     }
 
+    pub fn system(&self) -> &str {
+        &self.system
+    }
+
     pub fn solved(&self) -> bool {
         self.view
             .get("solved")
@@ -335,35 +306,33 @@ impl Player {
             .unwrap_or(false)
     }
 
-    fn observe(&mut self, action: &Map<String, Value>) -> Value {
-        self.attempt += 1;
+    /// Run one tool through the shared toolbox, persist its image and keep the
+    /// player-visible view metadata in sync.
+    fn record(&mut self, action: &Map<String, Value>) -> ToolResponse {
         let op = action
             .get("op")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let result = match serde_json::from_value::<Command>(Value::Object(action.clone())) {
-            Ok(command) => self.table.apply(command),
-            Err(error) => Err(error.to_string()),
-        };
-        match result {
-            Ok(frame) => {
-                let relative = format!("frames/{:04}.png", self.attempt);
-                if let Err(error) = fs::write(self.run_dir.join(&relative), &frame.png) {
-                    return json!({"error": error.to_string()});
-                }
+        let response = self.toolbox.apply(action);
+        let mut receipt = response.receipt;
+        if let Some(frame) = response.frame {
+            self.attempt += 1;
+            let relative = format!("frames/{:04}.png", self.attempt);
+            if let Err(error) = fs::write(self.run_dir.join(&relative), &frame.png) {
+                receipt = json!({"error": error.to_string()});
+            } else {
                 self.image = relative;
-                let mut view = Map::new();
-                view.insert("op".into(), Value::String(op));
-                if let Value::Object(receipt) = &frame.receipt {
-                    for (key, value) in receipt {
-                        view.insert(key.clone(), value.clone());
-                    }
-                }
-                self.view = Value::Object(view);
-                frame.receipt
+                self.view = response
+                    .view
+                    .unwrap_or_else(|| json!({"op": op, "solved": receipt.get("solved")}));
             }
-            Err(error) => json!({"error": error}),
+        }
+        ToolResponse {
+            receipt,
+            frame: None,
+            view: Some(self.view.clone()),
+            changed: response.changed,
         }
     }
 
@@ -374,29 +343,16 @@ impl Player {
             .unwrap_or("")
             .to_owned();
         self.actions += 1;
-        let receipt = if VIEWS.contains(&op.as_str()) || op == "twist" {
-            let receipt = self.observe(action);
-            match receipt.get("outcome").and_then(Value::as_str) {
-                Some("applied") => self.applied += 1,
-                Some("blocked") => self.blocked += 1,
-                _ => (),
-            }
-            if op == "twist" && self.classic && receipt.get("error").is_none() {
-                let mut sheet = Map::new();
-                sheet.insert("op".into(), json!("sheet"));
-                self.observe(&sheet);
-            }
-            receipt
-        } else if op.starts_with("note_") {
-            let receipt = match self.notes.apply(action) {
-                Ok(value) => value,
-                Err(error) => json!({"error": error}),
-            };
+        let response = self.record(action);
+        let receipt = response.receipt;
+        match receipt.get("outcome").and_then(Value::as_str) {
+            Some("applied") => self.applied += 1,
+            Some("blocked") => self.blocked += 1,
+            _ => (),
+        }
+        if tools::find(&op).is_some_and(|spec| spec.kind == tools::ToolKind::Note) {
             self.feedback.push(receipt.clone());
-            receipt
-        } else {
-            json!({"error": "unknown operation"})
-        };
+        }
 
         let mut recent_action = Map::new();
         for key in [
@@ -434,7 +390,7 @@ impl Player {
             "view": self.view,
             "recent": self.recent.iter().cloned().collect::<Vec<_>>(),
             "memo": self.memo,
-            "notebook": self.notes.index(0)?,
+            "notebook": self.toolbox.notes_index(0)?,
             "feedback": self.feedback,
             "remaining_calls": calls,
             "remaining_actions": actions,

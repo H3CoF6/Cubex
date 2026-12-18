@@ -1,4 +1,5 @@
 use board::{Board, Path};
+use cubex::mcp::{McpConfig, McpInit, McpRuntime};
 use cubex::{Category, board, cubes, scene};
 mod icons;
 
@@ -266,6 +267,9 @@ pub struct SettingsState {
     pub notice: Option<String>,
     pub appearance_notice: Option<String>,
     pub metadata_notice: Option<String>,
+    pub mcp: McpConfig,
+    pub mcp_port_draft: String,
+    pub mcp_notice: Option<String>,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -303,6 +307,18 @@ fn history_path() -> PathBuf {
     config_dir()
         .map(|dir| dir.join("history.json"))
         .unwrap_or_else(|| PathBuf::from("cubex-history.json"))
+}
+
+fn mcp_config_path() -> PathBuf {
+    config_dir()
+        .map(|dir| dir.join("mcp.json"))
+        .unwrap_or_else(|| PathBuf::from("cubex-mcp.json"))
+}
+
+fn mcp_notes_path() -> PathBuf {
+    config_dir()
+        .map(|dir| dir.join("mcp-notes.db"))
+        .unwrap_or_else(|| PathBuf::from("cubex-mcp-notes.db"))
 }
 
 fn load_history() -> Vec<usize> {
@@ -347,6 +363,19 @@ fn save_appearance(settings: &AppearanceSettings) -> Result<(), String> {
     save_json(&appearance_path(), settings)
 }
 
+fn load_mcp_config() -> Result<McpConfig, String> {
+    let path = mcp_config_path();
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(McpConfig::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn save_mcp_config(settings: &McpConfig) -> Result<(), String> {
+    save_json(&mcp_config_path(), settings)
+}
+
 fn save_json<T: Serialize + ?Sized>(path: &PathBuf, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -364,6 +393,13 @@ impl SettingsState {
         let mut appearance = load_appearance().unwrap_or_default();
         appearance.cut_lines = appearance.cut_lines.clamp(0., 1.);
         appearance.scramble_ratio = appearance.scramble_ratio.clamp(0.2, 2.);
+        let mut mcp = load_mcp_config().unwrap_or_default();
+        if mcp.host.trim().is_empty() {
+            mcp.host = cubex::mcp::DEFAULT_HOST.into();
+        }
+        if mcp.port == 0 {
+            mcp.port = cubex::mcp::DEFAULT_PORT;
+        }
         Self {
             tab: SettingsTab::General,
             appearance,
@@ -373,6 +409,9 @@ impl SettingsState {
             notice: None,
             appearance_notice: None,
             metadata_notice: None,
+            mcp_port_draft: mcp.port.to_string(),
+            mcp,
+            mcp_notice: None,
         }
     }
 }
@@ -401,6 +440,8 @@ pub struct Cubex {
     pub picker: PickerState,
     pub history: Vec<usize>,
     pub settings: SettingsState,
+    pub mcp_server: McpRuntime,
+    pub mcp_dirty: bool,
 }
 
 impl Default for Cubex {
@@ -430,6 +471,8 @@ impl Default for Cubex {
             picker: PickerState::default(),
             history: load_history(),
             settings: SettingsState::load(),
+            mcp_server: McpRuntime::new(),
+            mcp_dirty: false,
         }
     }
 }
@@ -540,6 +583,7 @@ impl Cubex {
         self.phase = Phase::Idle;
         self.started_at = None;
         self.elapsed = 0.;
+        self.mcp_dirty = true;
     }
 
     fn scramble(&mut self) {
@@ -568,6 +612,7 @@ impl Cubex {
                             .map(|e| e.action.clone()),
                     );
                     self.session = session;
+                    self.mcp_dirty = true;
                     let Some(path) = path else {
                         self.scramble_job = None;
                         self.preview = None;
@@ -727,6 +772,7 @@ impl Cubex {
                 if anim.target != 0. {
                     let name = anim.turn.stop.map_or(anim.turn.name, |s| s.0);
                     self.session.play(name.clone());
+                    self.mcp_dirty = true;
                     if self.phase == Phase::Playing {
                         self.user_moves.push(name);
                         if self.session.is_solved() {
@@ -775,6 +821,71 @@ impl Cubex {
 
     fn persist_appearance(&mut self) {
         self.settings.appearance_notice = save_appearance(&self.settings.appearance).err();
+    }
+
+    fn persist_mcp(&mut self) {
+        self.settings.mcp_notice = save_mcp_config(&self.settings.mcp).err();
+    }
+
+    /// Start/restart/stop the embedded MCP server from Settings, then mirror
+    /// live board changes in both directions between the UI session and MCP.
+    fn sync_mcp(&mut self, ctx: &egui::Context) {
+        let config = self.settings.mcp.clone();
+        if self.mcp_server.needs_apply(&config) {
+            if config.enabled {
+                let init = McpInit {
+                    cube: self.cube,
+                    puzzle: cubes()[self.cube].id.clone(),
+                    reference: self.initial.clone(),
+                    board: self.session.puzzle().clone(),
+                    notes_path: mcp_notes_path(),
+                };
+                if self.mcp_server.start(config.clone(), init).is_ok() {
+                    self.mcp_dirty = false;
+                }
+            } else {
+                self.mcp_server.mark_stopped(&config);
+            }
+        }
+        if let Some(shared) = self.mcp_server.shared() {
+            let puzzle = cubes()[self.cube].id.clone();
+            if let Ok(mut state) = shared.lock() {
+                let cube_changed = state.cube() != self.cube || state.puzzle() != puzzle;
+                if cube_changed {
+                    // A pending board from the previous puzzle must not overwrite
+                    // the newly selected cube.
+                    let _ = state.sync_from_ui(
+                        self.cube,
+                        &puzzle,
+                        &self.initial,
+                        self.session.puzzle().clone(),
+                    );
+                    self.mcp_dirty = false;
+                } else {
+                    if let Some(board) = state.poll_ui_board() {
+                        self.session = Session::new(board);
+                        self.preview = None;
+                        self.animation = None;
+                        self.drag = None;
+                        self.queue.clear();
+                        self.blocked = None;
+                        self.mcp_dirty = false;
+                    }
+                    if self.mcp_dirty {
+                        let _ = state.sync_from_ui(
+                            self.cube,
+                            &puzzle,
+                            &self.initial,
+                            self.session.puzzle().clone(),
+                        );
+                        self.mcp_dirty = false;
+                    }
+                }
+            }
+        }
+        if self.mcp_server.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
     }
 }
 

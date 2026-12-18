@@ -111,17 +111,30 @@ fn along(normal: V) -> DQuat {
 impl Table {
     /// Host setup. Initial moves are never included in observations.
     pub fn new(id: &str, size: u32, setup: &[String]) -> Result<Self, String> {
-        if !(256..=1536).contains(&size) {
-            return Err("size outside 256..1536".into());
-        }
         let index = crate::cubes()
             .iter()
             .position(|spec| spec.id == id)
             .ok_or("unknown puzzle")?;
-        let mut board = Board::load(index);
-        let axes = axes::Axes::new(&board);
-        let reference = board.observe();
-        let palette = board
+        let reference = Board::load(index);
+        let mut board = reference.clone();
+        for name in setup {
+            board = board
+                .attempt(name)
+                .ok_or_else(|| format!("invalid or blocked setup: {name}"))?;
+        }
+        Self::from_boards(reference, board, size)
+    }
+
+    /// Build an observation table from a solved reference shape and a live
+    /// board state of the same puzzle. This lets the simulator UI and MCP share
+    /// one authoritative state without replaying host setup moves.
+    pub fn from_boards(reference_board: Board, board: Board, size: u32) -> Result<Self, String> {
+        if !(256..=1536).contains(&size) {
+            return Err("size outside 256..1536".into());
+        }
+        let axes = axes::Axes::new(&reference_board);
+        let reference = reference_board.observe();
+        let palette = reference_board
             .palette()
             .map(|rgb| {
                 rgb.into_iter()
@@ -129,11 +142,6 @@ impl Table {
                     .collect()
             })
             .unwrap_or_else(|| PALETTE.to_vec());
-        for name in setup {
-            board = board
-                .attempt(name)
-                .ok_or_else(|| format!("invalid or blocked setup: {name}"))?;
-        }
         let radius = reference
             .iter()
             .flat_map(|s| &s.solid.0)
@@ -153,6 +161,20 @@ impl Table {
             camera: Camera::default(),
             offset: Vec2::ZERO,
         })
+    }
+
+    pub fn board(&self) -> &Board {
+        self.session.puzzle()
+    }
+
+    /// Replace the live puzzle position while preserving the observation
+    /// camera, solved reference and image settings.
+    pub fn sync_board(&mut self, board: Board) {
+        self.session = Session::new(board);
+    }
+
+    pub fn is_solved(&self) -> bool {
+        self.session.is_solved()
     }
 
     // Six independent, fixed views with no change to the interactive camera.

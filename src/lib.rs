@@ -1,6 +1,7 @@
 //! Shared puzzle catalog, scene and headless player observations.
 pub mod agent;
 pub mod board;
+pub mod mcp;
 pub mod observation;
 pub mod scene;
 pub use board::Board;

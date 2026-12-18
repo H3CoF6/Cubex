@@ -66,6 +66,15 @@ impl Notebook {
         })
     }
 
+    /// Re-scope an existing notebook when the live puzzle changes.
+    pub fn set_context(&mut self, puzzle: &str, game: &str) {
+        self.scopes = [
+            "global".into(),
+            format!("puzzle/{puzzle}"),
+            format!("game/{game}"),
+        ];
+    }
+
     fn visible(&self) -> Result<Vec<Note>, String> {
         let mut statement = self
             .db

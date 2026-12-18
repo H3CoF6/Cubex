@@ -41,6 +41,27 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 
 运行 `cargo test --test agent` 离线验证循环、笔记读写、打乱种子、预算和请求格式。`examples/observe` 保留供无窗口逐行 JSON 观察调试；桌面端 Agent 模式页尚未接入。
 
+## MCP 服务（外部 Agent 测试）
+
+在设置页的「MCP 服务」卡片里可以开启、关闭并配置监听主机和端口，默认是 `127.0.0.1:3845`，配置保存在用户配置目录的 `cubex/mcp.json`。开启后桌面进程会在本地启动 Streamable HTTP MCP 端点 `http://127.0.0.1:3845/mcp`（`POST /mcp`），并绑定到当前魔方模拟界面的真实局面：人在界面里转层会同步到 MCP 的观察表，外部 Agent 调用 `twist` 等工具也会把新局面前推回界面。另提供 `GET /health` 供检查服务与当前魔方状态；关闭开关会停止监听。
+
+外部 coding agent 可直接把下面的地址作为 HTTP MCP 服务加入配置：
+
+```json
+{
+  "mcpServers": {
+    "cubex": {
+      "type": "http",
+      "url": "http://127.0.0.1:3845/mcp"
+    }
+  }
+}
+```
+
+MCP 的 `tools/list`、参数 JSON Schema 和内部 cubex-agent 的系统提示共用 `src/agent/tools.rs` 的工具注册表，执行都经过 `src/agent/toolbox.rs` 的 `Toolbox`，因此没有两套工具定义。工具与内部玩家一致：`twist`、`axes`、`hold`、`face`、`sheet`、`look`、`reference`、`opposite`、`orbit`、`zoom`、`reset_view` 以及 `note_create`、`note_read`、`note_update`、`note_delete`、`note_list`。观察和试转结果同时返回文本回执（与内部 agent 收到的 JSON 字段相同）和 PNG 图片内容；三阶 `twist` 与内部玩家一样自动返回六面图，`structuredContent` 附带 `view` 和 `changed`。笔记使用配置目录的 `mcp-notes.db`，按 `global`、`puzzle`、`game` 作用域隔离。资源 `cubex://agent/instructions` 返回当前魔方对应的内部玩家系统提示词，`cubex://puzzle/current` 返回当前魔方 ID、序号和复原状态。
+
+以后给内部玩家新增观察类工具时，只需修改 `Command` 并在 `ToolSpec` 注册表中加入一项，内部提示词与 MCP 的 `tools/list` 就会同步更新；实现细节继续由共享的 `Toolbox` 和观察表承担。运行 `cargo test --test mcp` 可离线验证握手、工具列表、实时局面双向同步、图片返回、笔记和资源读取。
+
 ## Agent 图片观察
 
 在项目根目录启动无窗口的单局会话。下面的示例先由宿主做一次 `u`，然后查看傀儡的操作图、比较两种握法、试转并复原。每行命令返回一行 JSON，`image` 指向 512 × 512 的 PNG。可在每次收到结果后再发送下一行。
