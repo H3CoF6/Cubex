@@ -253,9 +253,7 @@ fn handle_rpc(state: &mut McpState, message: &Value) -> Option<Value> {
         ));
     };
     // Notifications (no id) never receive a response.
-    if id.is_none() {
-        return None;
-    }
+    id.as_ref()?;
     let id = id.unwrap();
     let params = object.get("params").unwrap_or(&Value::Null);
     let result: Result<Value, (i64, String)> = match method {

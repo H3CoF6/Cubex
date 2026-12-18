@@ -36,6 +36,7 @@ pub struct Builder {
 }
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
+type Finished = (Vec<Part>, Vec<Axis>, Vec<Vec<(V, V, usize)>>);
 
 fn unit(v: V) -> Result<V> {
     v.try_normalize()
@@ -115,7 +116,7 @@ impl Builder {
     /// Only visible pieces can be hidden or removed by a spatial predicate.
     pub fn hide_where(&mut self, mut test: impl FnMut(&Solid) -> bool) {
         for p in &mut self.pieces {
-            if p.visible && p.solids.iter().any(|s| test(s)) {
+            if p.visible && p.solids.iter().any(&mut test) {
                 p.visible = false;
             }
         }
@@ -123,7 +124,7 @@ impl Builder {
 
     pub fn remove_where(&mut self, mut test: impl FnMut(&Solid) -> bool) {
         self.pieces
-            .retain(|p| !p.visible || !p.solids.iter().any(|s| test(s)));
+            .retain(|p| !p.visible || !p.solids.iter().any(&mut test));
     }
 
     pub fn remove_bare(&mut self) {
@@ -188,13 +189,18 @@ impl Builder {
             for solid in p.solids {
                 if solid.1 {
                     let [neg, pos] = solid.split_general_with(point, n, stickers, hide_rim);
-                    if neg.is_some() && pos.is_some() {
-                        any_split = true;
-                        groups[0].push(neg.unwrap());
-                        groups[1].push(pos.unwrap());
-                    } else if let Some(solid) = neg.or(pos) {
-                        let positive = (solid.center() - point).dot(n) > 0.;
-                        groups[usize::from(positive)].push(solid);
+                    match (neg, pos) {
+                        (Some(neg), Some(pos)) => {
+                            any_split = true;
+                            groups[0].push(neg);
+                            groups[1].push(pos);
+                        }
+                        (neg, pos) => {
+                            if let Some(solid) = neg.or(pos) {
+                                let positive = (solid.center() - point).dot(n) > 0.;
+                                groups[usize::from(positive)].push(solid);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -232,7 +238,7 @@ impl Builder {
                 let positive = !groups[1].is_empty();
                 if keep == Keep::Both || (keep == Keep::Positive) == positive {
                     let mut solids = groups[0].clone();
-                    solids.extend(groups[1].drain(..));
+                    solids.append(&mut groups[1]);
                     result.push(Piece {
                         solids,
                         visible: true,
@@ -456,7 +462,7 @@ impl Builder {
         self.saved.push(stickers);
     }
 
-    pub fn finish(mut self) -> Result<(Vec<Part>, Vec<Axis>, Vec<Vec<(V, V, usize)>>)> {
+    pub fn finish(mut self) -> Result<Finished> {
         if self.pieces.is_empty() {
             return Err("empty construction");
         }

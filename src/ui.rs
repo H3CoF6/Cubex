@@ -154,16 +154,21 @@ enum BtnKind {
     Secondary,
 }
 
-fn paint_button(
-    ui: &Ui,
-    resp: &Response,
-    r: Rect,
-    text: &str,
+#[derive(Clone, Copy)]
+struct ButtonSpec<'a> {
+    text: &'a str,
     icon: Option<Icon>,
     kind: BtnKind,
     enabled: bool,
-    pal: &Palette,
-) {
+}
+
+fn paint_button(ui: &Ui, resp: &Response, r: Rect, btn: ButtonSpec, pal: &Palette) {
+    let ButtonSpec {
+        text,
+        icon,
+        kind,
+        enabled,
+    } = btn;
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
     let (bg, fg, border) = match kind {
@@ -241,14 +246,11 @@ fn button_at(
     ui: &mut Ui,
     r: Rect,
     id: Id,
-    text: &str,
-    icon: Option<Icon>,
-    kind: BtnKind,
-    enabled: bool,
+    btn: ButtonSpec,
     pal: &Palette,
 ) -> Response {
-    let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
-    paint_button(ui, &resp, r, text, icon, kind, enabled, pal);
+    let resp = ui.interact(r, id, if btn.enabled { Sense::click() } else { Sense::hover() });
+    paint_button(ui, &resp, r, btn, pal);
     resp
 }
 
@@ -262,7 +264,18 @@ fn custom_button(
     pal: &Palette,
 ) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    paint_button(ui, &resp, r, text, icon, kind, enabled, pal);
+    paint_button(
+        ui,
+        &resp,
+        r,
+        ButtonSpec {
+            text,
+            icon,
+            kind,
+            enabled,
+        },
+        pal,
+    );
     resp
 }
 
@@ -320,19 +333,28 @@ fn reasoning_name(lang: Lang, value: &str) -> &str {
     }
 }
 
-fn nav_item(
-    ui: &mut Ui,
-    p: &Painter,
-    pal: &Palette,
+struct NavItem<'a> {
     left: f32,
     width: f32,
     y: f32,
     icon: Icon,
-    name: &str,
+    name: &'a str,
     active: bool,
     reveal: f32,
     id: &'static str,
-) -> Response {
+}
+
+fn nav_item(ui: &mut Ui, p: &Painter, pal: &Palette, item: NavItem) -> Response {
+    let NavItem {
+        left,
+        width,
+        y,
+        icon,
+        name,
+        active,
+        reveal,
+        id,
+    } = item;
     let r = Rect::from_min_size(pos2(left + 10., y), vec2((width - 20.).max(0.), 40.));
     let resp = ui.interact(r, ui.make_persistent_id(id), Sense::click());
     if active {
@@ -465,14 +487,16 @@ impl Cubex {
                 ui,
                 &p,
                 &pal,
-                r.left(),
-                w,
-                y,
-                icon,
-                name,
-                self.page == page,
-                reveal,
-                id,
+                NavItem {
+                    left: r.left(),
+                    width: w,
+                    y,
+                    icon,
+                    name,
+                    active: self.page == page,
+                    reveal,
+                    id,
+                },
             );
             if resp.clicked() {
                 self.page = page;
@@ -501,14 +525,16 @@ impl Cubex {
             ui,
             &p,
             &pal,
-            r.left(),
-            w,
-            theme_y,
-            if self.dark { Icon::Moon } else { Icon::Sun },
-            theme_name,
-            false,
-            reveal,
-            "nav_theme",
+            NavItem {
+                left: r.left(),
+                width: w,
+                y: theme_y,
+                icon: if self.dark { Icon::Moon } else { Icon::Sun },
+                name: theme_name,
+                active: false,
+                reveal,
+                id: "nav_theme",
+            },
         );
         if theme_resp.clicked() {
             self.dark = !self.dark;
@@ -521,14 +547,16 @@ impl Cubex {
             ui,
             &p,
             &pal,
-            r.left(),
-            w,
-            settings_y,
-            Icon::Gear,
-            t(lang, "Settings", "设置"),
-            self.page == Page::Settings,
-            reveal,
-            "nav_settings",
+            NavItem {
+                left: r.left(),
+                width: w,
+                y: settings_y,
+                icon: Icon::Gear,
+                name: t(lang, "Settings", "设置"),
+                active: self.page == Page::Settings,
+                reveal,
+                id: "nav_settings",
+            },
         );
         if settings_resp.clicked() {
             self.page = Page::Settings;
@@ -748,10 +776,12 @@ impl Cubex {
             ui,
             scramble_r,
             ui.make_persistent_id("scramble_btn"),
-            t(lang, "Scramble", "打乱"),
-            Some(Icon::Shuffle),
-            BtnKind::Primary,
-            true,
+            ButtonSpec {
+                text: t(lang, "Scramble", "打乱"),
+                icon: Some(Icon::Shuffle),
+                kind: BtnKind::Primary,
+                enabled: true,
+            },
             &pal,
         );
         if scramble.clicked() {
@@ -762,10 +792,12 @@ impl Cubex {
             ui,
             reset_r,
             ui.make_persistent_id("reset_btn"),
-            t(lang, "Reset", "复原"),
-            Some(Icon::Reset),
-            BtnKind::Secondary,
-            true,
+            ButtonSpec {
+                text: t(lang, "Reset", "复原"),
+                icon: Some(Icon::Reset),
+                kind: BtnKind::Secondary,
+                enabled: true,
+            },
             &pal,
         );
         if reset.clicked() {
@@ -777,10 +809,12 @@ impl Cubex {
             ui,
             steps_r,
             ui.make_persistent_id("steps_btn"),
-            t(lang, "Moves list", "查看步骤"),
-            None,
-            BtnKind::Secondary,
-            true,
+            ButtonSpec {
+                text: t(lang, "Moves list", "查看步骤"),
+                icon: None,
+                kind: BtnKind::Secondary,
+                enabled: true,
+            },
             &pal,
         );
         if steps.clicked() {
@@ -808,10 +842,12 @@ impl Cubex {
             ui,
             search_r,
             ui.make_persistent_id("open_picker"),
-            t(lang, "Search & choose", "搜索并选择魔方"),
-            Some(Icon::Search),
-            BtnKind::Secondary,
-            true,
+            ButtonSpec {
+                text: t(lang, "Search & choose", "搜索并选择魔方"),
+                icon: Some(Icon::Search),
+                kind: BtnKind::Secondary,
+                enabled: true,
+            },
             &pal,
         );
         if search_resp.clicked() {
@@ -1256,16 +1292,15 @@ impl Cubex {
                                 Stroke::new(1.0_f32, pal.line),
                                 StrokeKind::Inside,
                             );
-                            if let Some(idx) = current_highlight {
-                                if self
+                            if let Some(idx) = current_highlight
+                                && self
                                     .picker
                                     .preview
                                     .as_ref()
                                     .is_none_or(|(i, _)| *i != idx)
-                                {
-                                    let board = std::panic::catch_unwind(|| Board::load(idx)).ok();
-                                    self.picker.preview = board.map(|board| (idx, board));
-                                }
+                            {
+                                let board = std::panic::catch_unwind(|| Board::load(idx)).ok();
+                                self.picker.preview = board.map(|board| (idx, board));
                             }
                             if let Some((idx, board)) = &self.picker.preview {
                                 let custom = board

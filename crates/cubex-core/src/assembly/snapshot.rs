@@ -79,10 +79,10 @@ impl Assembly {
             if let Some(rules) = &self.rules {
                 for (axis, values) in rules.axes.iter().zip(&s.winding) {
                     for (i, &w) in values.iter().enumerate() {
-                        if let Some(Some((lo, hi))) = axis.limits.get(i) {
-                            if w < *lo - 1e-7 || w > *hi + 1e-7 {
-                                return Err("layer winding outside limits");
-                            }
+                        if let Some(Some((lo, hi))) = axis.limits.get(i)
+                            && (w < *lo - 1e-7 || w > *hi + 1e-7)
+                        {
+                            return Err("layer winding outside limits");
                         }
                     }
                 }

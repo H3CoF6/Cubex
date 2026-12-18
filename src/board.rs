@@ -548,15 +548,15 @@ impl Board {
     }
 
     pub fn scramble_axis(&self, name: &str) -> Option<usize> {
-        if let Self::Pcubes(p) = self {
-            if !p.controls.strict_turns.is_empty() {
-                return p
-                    .controls
-                    .strict_turns
-                    .iter()
-                    .find(|t| t.names.iter().any(|(n, _)| n == name))
-                    .map(|t| t.axis);
-            }
+        if let Self::Pcubes(p) = self
+            && !p.controls.strict_turns.is_empty()
+        {
+            return p
+                .controls
+                .strict_turns
+                .iter()
+                .find(|t| t.names.iter().any(|(n, _)| n == name))
+                .map(|t| t.axis);
         }
         if let Some(rest) = name.strip_prefix('A') {
             return rest.split_once('L')?.0.parse().ok();

@@ -143,14 +143,12 @@ impl Axes {
         if let Some(s) = steps
             && s.unsigned_abs() == 1
             && fixed.len() == names.len()
-        {
-            if let Some((_, name)) = fixed
+            && let Some((_, name)) = fixed
                 .into_iter()
                 .filter(|(d, _)| d.signum() == s as f64)
                 .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
-            {
-                return Ok(name.clone());
-            }
+        {
+            return Ok(name.clone());
         }
         Err("unsupported rotation for this region, consult axes".into())
     }

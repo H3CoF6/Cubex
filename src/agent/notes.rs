@@ -198,9 +198,9 @@ impl Notebook {
                     _ => unreachable!(),
                 }
             }
-            let title = title.ok_or_else(|| "title must contain 1..60 characters")?;
-            let summary = summary.ok_or_else(|| "summary must contain 1..120 characters")?;
-            let content = content.ok_or_else(|| "content must contain 1..2400 characters")?;
+            let title = title.ok_or("title must contain 1..60 characters")?;
+            let summary = summary.ok_or("summary must contain 1..120 characters")?;
+            let content = content.ok_or("content must contain 1..2400 characters")?;
             for (name, value) in [
                 ("title", &title),
                 ("summary", &summary),

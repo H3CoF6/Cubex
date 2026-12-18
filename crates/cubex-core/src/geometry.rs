@@ -278,10 +278,10 @@ fn clip_face(face: &Face, point: V, pn: V) -> Vec<Face> {
     for (_, id, is_exit) in cuts {
         if is_exit {
             last_exit = Some(id);
-        } else if let Some(ex) = last_exit.take() {
-            if ex != id {
-                edges.push((ex, id, false));
-            }
+        } else if let Some(ex) = last_exit.take()
+            && ex != id
+        {
+            edges.push((ex, id, false));
         }
     }
 
@@ -416,14 +416,14 @@ fn add_caps(
         });
     }
     if mask != 0 {
-        for ci in 0..caps.len() {
-            let n = caps[ci].vertices.len();
+        for cap in &mut caps {
+            let n = cap.vertices.len();
             for e in 0..n {
                 let hide = hidden_bit(e);
-                let a = caps[ci].vertices[e];
-                let b = caps[ci].vertices[(e + 1) % n];
+                let a = cap.vertices[e];
+                let b = cap.vertices[(e + 1) % n];
                 if hide {
-                    caps[ci].hidden_edges.push(e);
+                    cap.hidden_edges.push(e);
                 }
                 for face in faces.iter_mut() {
                     let count = face.vertices.len();
@@ -902,10 +902,10 @@ impl Solid {
                     .iter()
                     .any(|f| Self::polygon_contains(f, point));
             }
-            if has_in {
-                if d(point) > DELTA {
-                    return false;
-                }
+            if has_in
+                && d(point) > DELTA
+            {
+                return false;
             }
         }
         true
