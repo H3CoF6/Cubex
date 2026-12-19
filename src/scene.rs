@@ -1,6 +1,7 @@
 //! Orthographic projection shared by the live wgpu canvas, picking and PNGs.
 use crate::board::{Path, Surface};
-use eframe::egui::{Color32 as Color, Painter, Pos2, Shape, Stroke, Vec2, vec2};
+use eframe::egui::epaint::tessellator::Path as FillPath;
+use eframe::egui::{Color32 as Color, Mesh, Painter, Pos2, Shape, Vec2, vec2};
 use glam::{DQuat, DVec3 as V};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
@@ -177,6 +178,22 @@ struct Polygon {
     hit: Option<Hit>,
 }
 pub struct Scene(Vec<Polygon>, Camera, Pos2, f32);
+
+// Limit the antialiasing fringe to one physical pixel. The default epaint
+// miter grows without bound when an edge-on face folds back on itself.
+fn face_path(path: &mut FillPath, points: &[Pos2]) {
+    path.clear();
+    if points.len() < 3 {
+        return;
+    }
+    let mut prev = (points[0] - points[points.len() - 1]).normalized().rot90();
+    for (&p, &q) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let next = (q - p).normalized().rot90();
+        let normal = (prev + next) * 0.5;
+        path.add_point(p, normal / normal.length_sq().max(0.25));
+        prev = next;
+    }
+}
 
 /// Split a simple screen-space polygon (possibly concave) into triangles.
 fn triangulate(points: &[Pos2]) -> Vec<Vec<Pos2>> {
@@ -518,14 +535,19 @@ impl Scene {
         })
     }
     pub fn draw(self, p: &Painter, selected: Option<usize>) {
+        let mut mesh = Mesh::default();
+        let mut path = FillPath::default();
+        let feather = 1. / p.ctx().pixels_per_point();
         for poly in self.0 {
             let color = if poly.hit.is_some_and(|h| Some(h.part) == selected) {
                 Color::from_rgb(105, 180, 255)
             } else {
                 poly.color
             };
-            p.add(Shape::convex_polygon(poly.points, color, Stroke::NONE));
+            face_path(&mut path, &poly.points);
+            path.fill(feather, color, &mut mesh);
         }
+        p.add(Shape::mesh(mesh));
     }
     pub fn png(&self, size: u32) -> Result<Vec<u8>, String> {
         self.raster(size)?.encode_png().map_err(|e| e.to_string())
@@ -620,6 +642,22 @@ mod tests {
     use super::*;
     use cubex_core::Puzzle;
     use eframe::egui::pos2;
+
+    #[test]
+    fn edge_on_faces_keep_their_fringe_inside_one_pixel() {
+        for height in [0., 0.01, 0.5] {
+            let points = [pos2(0., 0.), pos2(100., 0.), pos2(50., height)];
+            let mut path = FillPath::default();
+            face_path(&mut path, &points);
+            let mut mesh = Mesh::default();
+            path.fill(1., Color::WHITE, &mut mesh);
+            assert!(!mesh.indices.is_empty());
+            for v in mesh.vertices {
+                assert!(points.iter().any(|p| p.distance(v.pos) <= 1.001));
+            }
+        }
+    }
+
     #[test]
     fn hidden_edges_keep_the_fill_and_pick_target() {
         let mut solid = cubex_core::geometry::Solid::cube(1.);
