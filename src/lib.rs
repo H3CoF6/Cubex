@@ -248,6 +248,27 @@ pub fn cubes() -> &'static Vec<CubeSpec> {
         for (spec, &count) in specs.iter_mut().zip(counts.iter()) {
             spec.part_count = count;
         }
+        for entry in board::twistylab_entries() {
+            let size = if entry.shape.is_empty() {
+                "TwistyLab".to_owned()
+            } else {
+                format!("TwistyLab · {}", entry.shape)
+            };
+            specs.push(CubeSpec {
+                id: format!("twistylab-{}", entry.gallery),
+                name: entry.name.clone(),
+                name_zh: entry.name_zh.clone(),
+                size: size.clone(),
+                size_zh: size,
+                keywords: format!(
+                    "twistylab {} {} {} {} {}",
+                    entry.name, entry.name_zh, entry.shape, entry.author, entry.gallery
+                )
+                .to_lowercase(),
+                category: Category::Builtin,
+                part_count: entry.parts,
+            });
+        }
         let _ = board::catalog_entries();
         specs
     })

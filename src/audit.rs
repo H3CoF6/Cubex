@@ -142,10 +142,13 @@ pub fn run() -> i32 {
     let mut flagged = 0;
     for (index, issues) in rows {
         let spec = &specs[index];
+        let catalog = board::catalog_entries();
         let source = if index < board::BUILTIN_CUBES {
-            &spec.id
+            spec.id.as_str()
+        } else if let Some(entry) = catalog.get(index - board::BUILTIN_CUBES) {
+            entry.source.as_str()
         } else {
-            &board::catalog_entries()[index - board::BUILTIN_CUBES].source
+            spec.id.as_str()
         };
         flagged += usize::from(!issues.is_empty());
         println!(

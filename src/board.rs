@@ -2,8 +2,10 @@ use cubex_core::{
     Puzzle,
     assembly::{Assembly, Block, Grip, Motion},
     cube::{Cube, Turn},
-    geometry::Solid,
+    geometry::{Face, Solid},
+    mechanism::Block as MechBlock,
 };
+use cubex_twistylab::Twistylab;
 use flate2::read::GzDecoder;
 use glam::DVec3 as V;
 use serde::Deserialize;
@@ -53,6 +55,7 @@ pub enum Board {
     Wall(Assembly),
     Bagua(Assembly),
     Pcubes(Pcubes),
+    Twistylab(Twistylab),
 }
 
 pub struct Surface {
@@ -145,7 +148,13 @@ pub fn catalog_entries() -> &'static [CatalogEntry] {
                 CatalogEntry {
                     search: format!(
                         "{} {} {} {} {} {} {}",
-                        name_zh, meta.name, menu_zh, meta.menu, meta.source, meta.inventor, meta.keywords
+                        name_zh,
+                        meta.name,
+                        menu_zh,
+                        meta.menu,
+                        meta.source,
+                        meta.inventor,
+                        meta.keywords
                     )
                     .to_lowercase(),
                     source: meta.source,
@@ -158,6 +167,27 @@ pub fn catalog_entries() -> &'static [CatalogEntry] {
                 }
             })
             .collect()
+    })
+}
+
+#[derive(Deserialize)]
+pub struct TwistylabEntry {
+    pub gallery: String,
+    pub name: String,
+    pub name_zh: String,
+    pub shape: String,
+    pub author: String,
+    pub parts: usize,
+    pub code: String,
+    pub geometry: cubex_twistylab::Geometry,
+}
+
+/// TwistyLab gallery puzzles that are not present in the pCubes catalog.
+pub fn twistylab_entries() -> &'static [TwistylabEntry] {
+    static ENTRIES: OnceLock<Vec<TwistylabEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/twistylab.json"))
+            .expect("parse embedded TwistyLab gallery")
     })
 }
 
@@ -307,10 +337,17 @@ impl Board {
     pub fn load(index: usize) -> Self {
         if index >= BUILTIN_CUBES {
             let entries = catalog_entries();
-            let entry = entries
-                .get(index - BUILTIN_CUBES)
-                .expect("puzzle catalog index");
-            return Self::Pcubes(load_pcubes(&entry.definition));
+            let offset = index - BUILTIN_CUBES;
+            if let Some(entry) = entries.get(offset) {
+                return Self::Pcubes(load_pcubes(&entry.definition));
+            }
+            let entry = twistylab_entries()
+                .get(offset - entries.len())
+                .expect("TwistyLab gallery puzzle index");
+            return Self::Twistylab(
+                Twistylab::load_with_geometry(&entry.code, Some(&entry.geometry))
+                    .expect("embedded TwistyLab gallery puzzle"),
+            );
         }
         match index {
             1 => Self::Puppet(
@@ -365,6 +402,7 @@ impl Board {
             }
             Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.grips(),
             Self::Pcubes(p) => p.assembly.grips(),
+            Self::Twistylab(t) => t.grips(),
         }
     }
 
@@ -373,6 +411,7 @@ impl Board {
             Self::Classic(_) | Self::Puppet(_) => None,
             Self::Wall(_) | Self::Bagua(_) => Some(PCUBES_PALETTE.to_vec()),
             Self::Pcubes(p) => Some(p.controls.palette.clone()),
+            Self::Twistylab(t) => Some(t.palette.clone()),
         }
     }
 
@@ -420,6 +459,24 @@ impl Board {
                     stop: trace.stop,
                 })
             }
+            Self::Twistylab(t) => {
+                let action = t.preview(name).map_err(twistylab_block)?;
+                let moving = t.moving.get(&action.name).cloned().unwrap_or_default();
+                let pivot = t.pivots.get(&action.name).copied().unwrap_or(V::ZERO);
+                Ok(Path {
+                    name: action.name.clone(),
+                    moving,
+                    axis: t.move_axis.get(&action.name).copied().unwrap_or(t.normal),
+                    pivot,
+                    angle: t
+                        .move_angle
+                        .get(&action.name)
+                        .copied()
+                        .unwrap_or(90f64.to_radians()),
+                    contact: None,
+                    stop: None,
+                })
+            }
         }
     }
 
@@ -447,6 +504,24 @@ impl Board {
             )),
             Self::Wall(_) => Some(wall_name(t.axis, 2.5 * t.layer as f64, t.quarters > 0)),
             Self::Pcubes(_) => None,
+            Self::Twistylab(data) => {
+                let mut base = t.to_string();
+                if half {
+                    base = if let Some(face) = base.strip_suffix('\'') {
+                        format!("{face}2'")
+                    } else {
+                        format!("{base}2")
+                    };
+                }
+                let mut candidates = vec![base.clone()];
+                if t.layer < 0 {
+                    // Opposite-face keys select wide moves on Puppet-style puzzles.
+                    let wide = ["r", "u", "f"][t.axis];
+                    let suffix = base.get(1..).unwrap_or_default();
+                    candidates.push(format!("{wide}{suffix}"));
+                }
+                candidates.into_iter().find(|name| data.has_move(name))
+            }
         }
     }
 
@@ -482,6 +557,13 @@ impl Board {
                         .enumerate()
                         .map(|(i, a)| (i, a.normal, a.pivot))
                         .collect()
+                }
+            }
+            Self::Twistylab(t) => {
+                if t.has_3d {
+                    (0..3).map(|i| (i, V::AXES[i], V::ZERO)).collect()
+                } else {
+                    vec![(0, t.normal, V::ZERO)]
                 }
             }
         }
@@ -536,6 +618,7 @@ impl Board {
                     .or_else(|| p.controls.drag_moves.get(&key))
                     .cloned()
             }
+            Self::Twistylab(t) => t.drag_move(point, positive, half),
         }
     }
 
@@ -544,6 +627,7 @@ impl Board {
             Self::Classic(c) => c.observe().len(),
             Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.part_count(),
             Self::Pcubes(p) => p.assembly.part_count(),
+            Self::Twistylab(t) => t.part_count,
         }
     }
 
@@ -579,6 +663,7 @@ impl Board {
                     .collect()
             }
             Self::Pcubes(p) => return p.controls.moves.clone(),
+            Self::Twistylab(t) => return t.scramble_moves.clone(),
         };
         names.extend_from_within(..);
         let mid = names.len() / 2;
@@ -646,6 +731,35 @@ impl Puzzle for Board {
                     trigram_rotation: None,
                 })
                 .collect(),
+            Self::Twistylab(t) => {
+                let stickers = t.stickers();
+                t.tiles
+                    .iter()
+                    .enumerate()
+                    .map(|(part, vertices)| {
+                        let slot = t.sticker_of_facelet.get(part).copied().unwrap_or(part);
+                        let normal = t.face_normals.get(part).copied().unwrap_or(t.normal);
+                        Surface {
+                            part,
+                            sub: 0,
+                            solid: Solid(
+                                vec![Face {
+                                    vertices: vertices.clone(),
+                                    normal,
+                                    hidden_edges: vec![],
+                                    sticker: Some(
+                                        t.color_index(
+                                            stickers.get(slot).map_or("", String::as_str),
+                                        ),
+                                    ),
+                                }],
+                                false,
+                            ),
+                            trigram_rotation: None,
+                        }
+                    })
+                    .collect()
+            }
         }
     }
     fn is_solved(&self) -> bool {
@@ -653,6 +767,7 @@ impl Puzzle for Board {
             Self::Classic(c) => c.is_solved(),
             Self::Puppet(a) | Self::Wall(a) | Self::Bagua(a) => a.is_solved(),
             Self::Pcubes(p) => p.assembly.is_solved(),
+            Self::Twistylab(t) => t.is_solved(),
         }
     }
     fn attempt(&self, name: &String) -> Option<Self> {
@@ -665,6 +780,20 @@ impl Puzzle for Board {
                 assembly: p.assembly.attempt(name)?,
                 controls: p.controls.clone(),
             })),
+            Self::Twistylab(t) => t.attempt(name).map(Self::Twistylab),
         }
+    }
+}
+
+fn twistylab_block(block: MechBlock) -> Block {
+    match block {
+        MechBlock::UnknownTurn => Block::UnknownTurn,
+        MechBlock::InvalidPath => Block::NoStop,
+        MechBlock::Bandage => Block::Straddles { part: 0 },
+        MechBlock::Collision { .. } => Block::Contact {
+            moving: 0,
+            fixed: 0,
+            angle: 0.,
+        },
     }
 }

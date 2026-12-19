@@ -595,6 +595,7 @@ impl Cubex {
         let unit = match self.session.puzzle() {
             Board::Classic(_) => scale,
             Board::Puppet(_) => scale * 0.64,
+            Board::Twistylab(_) => scale,
             Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => scale * 3.,
         };
         let parts = self.session.observe();
@@ -1317,6 +1318,7 @@ impl Cubex {
                                 let unit = match board {
                                     Board::Classic(_) => scale,
                                     Board::Puppet(_) => scale * 0.64,
+                                    Board::Twistylab(_) => scale,
                                     Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => {
                                         scale * 3.
                                     }

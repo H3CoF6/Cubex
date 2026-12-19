@@ -1,5 +1,6 @@
-//! Host-side TwistyLab v1 importer for basic turns, their inverses and doubles.
+//! Host-side TwistyLab v1 importer for turns, inverses, combinations and clash tracks.
 //! Intentionally deserialize only the puzzle and its current physical state.
+mod gallery;
 mod puppet;
 use base64::{
     Engine,
@@ -7,6 +8,7 @@ use base64::{
 };
 use cubex_core::mechanism::{Definition, Fill, Mechanism, Track, TurnRule};
 use flate2::read::DeflateDecoder;
+pub use gallery::{Geometry, Twistylab};
 pub use puppet::puppet;
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read};
@@ -52,7 +54,7 @@ enum Turn {
         turn: String,
     },
     Combine {
-        turns: [String; 2],
+        turns: Vec<String>,
     },
 }
 
@@ -74,12 +76,20 @@ struct Path {
     steps: Vec<i32>,
 }
 
-fn layer(turn: &Turn, all: &BTreeMap<String, Turn>) -> Result<Layer> {
-    let basic = |name: &str| match all.get(name) {
-        Some(t @ Turn::Basic { .. }) => layer(t, all),
-        _ => Err("expected a reference to a basic turn".into()),
-    };
-    match turn {
+/// Resolve one named move to the source -> destination map of its slots.
+/// Invert reverses the map and Combine applies each referenced move in order.
+/// Unlisted slots stay fixed.
+pub(crate) fn resolve_layer(
+    all: &BTreeMap<String, Turn>,
+    name: &str,
+    stack: &mut Vec<String>,
+) -> Result<Layer> {
+    if stack.iter().any(|entry| entry == name) {
+        return Err("cyclic turn reference".into());
+    }
+    let turn = all.get(name).ok_or("unknown turn reference")?;
+    stack.push(name.to_owned());
+    let result = match turn {
         Turn::Basic { cycles, carries } => {
             let mut map = Layer::new();
             for cycle in cycles {
@@ -99,13 +109,41 @@ fn layer(turn: &Turn, all: &BTreeMap<String, Turn>) -> Result<Layer> {
             }
             Ok(map)
         }
-        Turn::Invert { turn } => Ok(basic(turn)?.into_iter().map(|(i, j)| (j, i)).collect()),
-        Turn::Combine { turns: [a, b] } if a == b => {
-            let one = basic(a)?;
-            Ok(one.iter().map(|(&i, j)| (i, one[j])).collect())
+        Turn::Invert { turn } => {
+            let one = resolve_layer(all, turn, stack)?;
+            Ok(one.into_iter().map(|(i, j)| (j, i)).collect())
         }
-        Turn::Combine { .. } => Err("only repeated basic turns are supported".into()),
-    }
+        Turn::Combine { turns } => {
+            if turns.is_empty() {
+                return Err("empty turn combination".into());
+            }
+            let mut composed = Layer::new();
+            for (index, inner) in turns.iter().enumerate() {
+                let next = resolve_layer(all, inner, stack)?;
+                if index == 0 {
+                    composed = next;
+                    continue;
+                }
+                let mut result = Layer::new();
+                for (&from, &middle) in &composed {
+                    result.insert(from, next.get(&middle).copied().unwrap_or(middle));
+                }
+                for (&from, &to) in &next {
+                    if !composed.contains_key(&from) {
+                        result.insert(from, to);
+                    }
+                }
+                composed = result;
+            }
+            Ok(composed)
+        }
+    };
+    stack.pop();
+    result
+}
+
+fn layer(name: &str, all: &BTreeMap<String, Turn>) -> Result<Layer> {
+    resolve_layer(all, name, &mut Vec::new())
 }
 
 impl Model {
@@ -115,11 +153,11 @@ impl Model {
             bandages: self.bandage.map(|b| b.groups).unwrap_or_default(),
             ..Definition::default()
         };
-        for (name, turn) in &self.turns {
+        for name in self.turns.keys() {
             def.turns.insert(
                 name.clone(),
                 TurnRule {
-                    layer: layer(turn, &self.turns)?,
+                    layer: layer(name, &self.turns)?,
                     track: None,
                 },
             );
@@ -159,7 +197,13 @@ pub fn import(input: &str) -> Result<Mechanism> {
     }
 }
 
-fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
+/// Decode only the puzzle rules and start from its solved goal.
+pub fn import_solved(input: &str) -> Result<Mechanism> {
+    let share: Share = decode(input)?;
+    share.d.build()
+}
+
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
     const LIMIT: usize = 4 * 1024 * 1024;
     #[derive(Deserialize)]
     struct Envelope {

@@ -925,6 +925,7 @@ fn is_home(board: &Board) -> Option<bool> {
         Board::Classic(c) => Some(c.is_solved()),
         Board::Puppet(a) | Board::Wall(a) | Board::Bagua(a) => Some(a.is_home()),
         Board::Pcubes(p) => Some(p.assembly.is_home()),
+        Board::Twistylab(t) => Some(t.is_solved()),
     }
 }
 
