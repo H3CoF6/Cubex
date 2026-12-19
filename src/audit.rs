@@ -20,13 +20,8 @@ fn interaction(board: &Board) -> Result<(), &'static str> {
     });
     let palette = colors.as_deref().unwrap_or(&scene::PALETTE);
     let cam = Camera::default();
-    let unit = 256. * 0.72 / 5.94
-        * match board {
-            Board::Classic(_) => 1.,
-            Board::Puppet(_) => 0.64,
-            _ => 3.,
-        };
     let surfaces = board.observe();
+    let unit = scene::fit_unit(&surfaces, 256. * 0.72 / 5.94);
     if surfaces
         .iter()
         .flat_map(|surface| &surface.solid.0)

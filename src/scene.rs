@@ -342,6 +342,23 @@ fn trigrams(out: &mut Vec<Polygon>, pts: &[Pos2], rotation: usize, ink: Color) {
     }
 }
 
+/// Scale source coordinates so the puzzle's outermost vertex matches the
+/// classic 3x3 footprint regardless of the imported model's units.
+pub fn fit_unit(parts: &[Surface], base: f32) -> f32 {
+    let target = 1.5 * 3.0_f64.sqrt();
+    let radius = parts
+        .iter()
+        .flat_map(|surface| &surface.solid.0)
+        .flat_map(|face| &face.vertices)
+        .map(|v| v.length())
+        .fold(0., f64::max);
+    if radius.is_finite() && radius > 1e-9 {
+        base * (target / radius) as f32
+    } else {
+        base
+    }
+}
+
 impl Scene {
     pub fn new(
         parts: &[Surface],

@@ -592,13 +592,8 @@ impl Cubex {
             .palette()
             .map(|colors| colors.into_iter().map(|[r, g, b]| C::from_rgb(r, g, b)).collect::<Vec<_>>());
         let palette = custom_palette.as_deref().unwrap_or(&scene::PALETTE);
-        let unit = match self.session.puzzle() {
-            Board::Classic(_) => scale,
-            Board::Puppet(_) => scale * 0.64,
-            Board::Twistylab(_) => scale,
-            Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => scale * 3.,
-        };
         let parts = self.session.observe();
+        let unit = scene::fit_unit(&parts, scale);
         if let Some(pos) = ptr.interact_pos() {
             if r.contains(pos)
                 && ptr.any_pressed()
@@ -1315,15 +1310,8 @@ impl Cubex {
                                 let palette = custom.as_deref().unwrap_or(&scene::PALETTE);
                                 let center = r.center();
                                 let scale = r.width().min(r.height()) * 0.72 / 5.94;
-                                let unit = match board {
-                                    Board::Classic(_) => scale,
-                                    Board::Puppet(_) => scale * 0.64,
-                                    Board::Twistylab(_) => scale,
-                                    Board::Wall(_) | Board::Bagua(_) | Board::Pcubes(_) => {
-                                        scale * 3.
-                                    }
-                                };
                                 let parts = board.observe();
+                                let unit = scene::fit_unit(&parts, scale);
                                 let style = scene::RenderStyle {
                                     cut_lines: self.settings.appearance.cut_lines,
                                 };

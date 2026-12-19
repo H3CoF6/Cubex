@@ -531,6 +531,52 @@ fn pcubes_classics_render_offscreen() {
 }
 
 #[test]
+fn large_source_model_fits_like_classic_cube() {
+    let specs = cubes();
+    let index = specs
+        .iter()
+        .position(|spec| spec.name == "248 Cube")
+        .unwrap();
+    let board = Board::load(index);
+    let parts = board.observe();
+    let base = 100.;
+    let classic_unit = scene::fit_unit(&Board::load(0).observe(), base);
+    let unit = scene::fit_unit(&parts, base);
+    assert!((classic_unit - base).abs() < 1e-4);
+    assert!((unit - base * 3.0 / 8.0).abs() < 1e-2);
+
+    let palette: Vec<_> = board
+        .palette()
+        .unwrap()
+        .into_iter()
+        .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+        .collect();
+    let size = 256;
+    let scene = Scene::new(
+        &parts,
+        Camera::default(),
+        egui::pos2(size as f32 / 2., size as f32 / 2.),
+        scene::fit_unit(&parts, size as f32 * 0.72 / 5.94),
+        None,
+        &palette,
+    );
+    let image = scene.raster(size).unwrap();
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (size, 0, size, 0);
+    for (i, pixel) in image.pixels().iter().enumerate() {
+        if pixel.alpha() > 0 {
+            let x = (i as u32) % size;
+            let y = (i as u32) / size;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    }
+    assert!(min_x > 20 && min_y > 20, "{min_x},{min_y}");
+    assert!(max_x < size - 20 && max_y < size - 20, "{max_x},{max_y}");
+}
+
+#[test]
 fn jumbling_drag_advances_to_the_next_stop() {
     let board = Board::load(11);
     let path = board.plan("A0L0~'").unwrap();
