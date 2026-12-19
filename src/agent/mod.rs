@@ -200,6 +200,51 @@ fn api_endpoint(base_url: &str) -> String {
     }
 }
 
+/// Local OpenAI-compatible servers are commonly plain HTTP. If an https://
+/// loopback URL hits a plaintext server, TLS reports InvalidContentType before
+/// the request is sent, so retrying over HTTP is safe.
+fn loopback_http_fallback(endpoint: &str) -> Option<String> {
+    let rest = endpoint.strip_prefix("https://")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let host = if let Some(after) = host_port.strip_prefix('[') {
+        after.split_once(']')?.0
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let is_loopback = host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    is_loopback.then(|| format!("http://{rest}"))
+}
+
+fn plaintext_tls_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("invalidcontenttype")
+        || lower.contains("wrong version number")
+        || lower.contains("corrupt message")
+}
+
+fn connection_error(endpoint: &str, message: &str) -> String {
+    if plaintext_tls_error(message) {
+        let suggestion = endpoint
+            .strip_prefix("https://")
+            .map(|rest| format!("http://{rest}"))
+            .unwrap_or_else(|| endpoint.to_owned());
+        return format!(
+            "{message} — TLS handshake with {endpoint} failed. If this is a plain HTTP endpoint, change the URL to {suggestion}"
+        );
+    }
+    format!("{message} ({endpoint})")
+}
+
 pub fn complete(request: &Value, key: &str) -> Result<Value, String> {
     complete_at(request, key, DEFAULT_BASE_URL)
 }
@@ -212,12 +257,31 @@ pub fn complete_at(request: &Value, key: &str, base_url: &str) -> Result<Value, 
         .build();
     let agent: ureq::Agent = config.into();
     let body = serde_json::to_string(request).map_err(|e| e.to_string())?;
-    let mut response = agent
-        .post(&endpoint)
-        .header("Authorization", format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
-        .send(body)
-        .map_err(|e| e.to_string())?;
+    let send = |url: &str| {
+        agent
+            .post(url)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .send(body.as_str())
+    };
+    let mut response = match send(&endpoint) {
+        Ok(response) => response,
+        Err(error) => {
+            let message = error.to_string();
+            if plaintext_tls_error(&message)
+                && let Some(fallback) = loopback_http_fallback(&endpoint)
+            {
+                match send(&fallback) {
+                    Ok(response) => response,
+                    Err(fallback_error) => {
+                        return Err(connection_error(&fallback, &fallback_error.to_string()));
+                    }
+                }
+            } else {
+                return Err(connection_error(&endpoint, &message));
+            }
+        }
+    };
     let status = response.status().as_u16();
     let raw = response
         .body_mut()

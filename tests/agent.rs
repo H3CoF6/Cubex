@@ -354,3 +354,76 @@ fn completion_uses_deepseek_shape_and_redacts_key() {
     server.join().unwrap();
     assert_eq!(response["choices"][0]["message"]["content"], "[redacted]");
 }
+
+#[test]
+fn completion_falls_back_from_https_loopback_to_plain_http() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let body = r#"{"choices":[{"message":{"content":"local"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+
+        // The configured URL uses https://, but the local server speaks HTTP.
+        let (mut tls_attempt, _) = listener.accept().unwrap();
+        tls_attempt
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut hello = [0u8; 1024];
+        let _ = tls_attempt.read(&mut hello);
+        tls_attempt.write_all(reply.as_bytes()).unwrap();
+        drop(tls_attempt);
+
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let read = stream.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read]);
+            if header_end.is_none()
+                && let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n")
+            {
+                header_end = Some(position + 4);
+                let headers = String::from_utf8_lossy(&data[..position]);
+                for line in headers.lines() {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && data.len() >= end + content_length
+            {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&data);
+        assert!(text.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    let request = json!({
+        "model": "deepseek-flash",
+        "thinking": {"type": "enabled"},
+        "max_tokens": 10,
+        "messages": [],
+    });
+    let response =
+        cubex::agent::complete_at(&request, "secret", &format!("https://{address}/v1")).unwrap();
+    server.join().unwrap();
+    assert_eq!(response["choices"][0]["message"]["content"], "local");
+}
