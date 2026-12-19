@@ -176,6 +176,8 @@ struct Polygon {
     points: Vec<Pos2>,
     color: Color,
     hit: Option<Hit>,
+    // Feathering both sides of a shared triangle edge lets the background through.
+    anti_alias: bool,
 }
 pub struct Scene(Vec<Polygon>, Camera, Pos2, f32);
 
@@ -327,6 +329,7 @@ fn trigrams(out: &mut Vec<Polygon>, pts: &[Pos2], rotation: usize, ink: Color) {
                     points: vec![at(x, r), at(x, r + 0.089), at(y, r + 0.089), at(y, r)],
                     color: ink,
                     hit: None,
+                    anti_alias: true,
                 })
             };
             if bits & (1 << j) != 0 {
@@ -425,6 +428,7 @@ impl Scene {
                         points: tri,
                         color: sticker.map_or(plastic, |&color| tint(color, brightness)),
                         hit: Some(face.hit),
+                        anti_alias: false,
                     });
                 }
                 if sticker.is_some() {
@@ -438,6 +442,7 @@ impl Scene {
                             points: vec![a, b, b.lerp(center, border), a.lerp(center, border)],
                             color: plastic,
                             hit: None,
+                            anti_alias: true,
                         });
                     }
                 }
@@ -456,11 +461,13 @@ impl Scene {
                         points: pts.clone(),
                         color: plastic,
                         hit: Some(face.hit),
+                        anti_alias: true,
                     });
                     faces.push(Polygon {
                         points: joined_tile(pts, &face.hidden_edges, border),
                         color: tint(color, brightness),
                         hit: None,
+                        anti_alias: true,
                     });
                     continue;
                 }
@@ -468,6 +475,7 @@ impl Scene {
                     points: pts.clone(),
                     color: sticker.map_or(plastic, |&color| tint(color, brightness)),
                     hit: Some(face.hit),
+                    anti_alias: true,
                 });
                 if sticker.is_some() {
                     let center = origin + cam.vector(face.hit.point) * scale;
@@ -478,6 +486,7 @@ impl Scene {
                                 points: vec![a, b, b.lerp(center, border), a.lerp(center, border)],
                                 color: plastic,
                                 hit: None,
+                                anti_alias: true,
                             });
                         }
                     }
@@ -488,12 +497,14 @@ impl Scene {
                 points: rounded(&face.screen, 1.005, 0.045),
                 color: plastic,
                 hit: Some(face.hit),
+                anti_alias: true,
             });
             if let Some(&color) = sticker {
                 faces.push(Polygon {
                     points: rounded(&face.screen, sticker_scale, 0.129),
                     color: tint(color, brightness),
                     hit: None,
+                    anti_alias: true,
                 });
                 if let Some(rotation) = face.trigram_rotation
                     && face.screen.len() == 8
@@ -535,9 +546,12 @@ impl Scene {
         })
     }
     pub fn draw(self, p: &Painter, selected: Option<usize>) {
+        let feather = 1. / p.ctx().pixels_per_point();
+        p.add(Shape::mesh(self.mesh(feather, selected)));
+    }
+    fn mesh(self, feather: f32, selected: Option<usize>) -> Mesh {
         let mut mesh = Mesh::default();
         let mut path = FillPath::default();
-        let feather = 1. / p.ctx().pixels_per_point();
         for poly in self.0 {
             let color = if poly.hit.is_some_and(|h| Some(h.part) == selected) {
                 Color::from_rgb(105, 180, 255)
@@ -545,9 +559,9 @@ impl Scene {
                 poly.color
             };
             face_path(&mut path, &poly.points);
-            path.fill(feather, color, &mut mesh);
+            path.fill(if poly.anti_alias { feather } else { 0. }, color, &mut mesh);
         }
-        p.add(Shape::mesh(mesh));
+        mesh
     }
     pub fn png(&self, size: u32) -> Result<Vec<u8>, String> {
         self.raster(size)?.encode_png().map_err(|e| e.to_string())
@@ -578,7 +592,12 @@ impl Scene {
                         d >= lo - 1e-7 && d <= hi + 1e-7
                     })
                 }) {
-                    fill(&mut image, &poly.points, tint(poly.color, 0.28));
+                    fill(
+                        &mut image,
+                        &poly.points,
+                        tint(poly.color, 0.28),
+                        poly.anti_alias,
+                    );
                     for &(lo, hi) in &g.bands {
                         let mut points = poly.points.clone();
                         if lo.is_finite() {
@@ -587,18 +606,18 @@ impl Scene {
                         if hi.is_finite() {
                             points = clip(&points, |p| hi - distance(p));
                         }
-                        fill(&mut image, &points, poly.color);
+                        fill(&mut image, &points, poly.color, poly.anti_alias);
                     }
                     continue;
                 }
             }
-            fill(&mut image, &poly.points, poly.color);
+            fill(&mut image, &poly.points, poly.color, poly.anti_alias);
         }
         Ok(image)
     }
 }
 
-fn fill(image: &mut Pixmap, points: &[Pos2], color: Color) {
+fn fill(image: &mut Pixmap, points: &[Pos2], color: Color, anti_alias: bool) {
     if points.len() < 3 {
         return;
     }
@@ -608,7 +627,10 @@ fn fill(image: &mut Pixmap, points: &[Pos2], color: Color) {
         path.line_to(p.x, p.y);
     }
     path.close();
-    let mut paint = Paint::default();
+    let mut paint = Paint {
+        anti_alias,
+        ..Paint::default()
+    };
     let [r, g, b, a] = color.to_array();
     paint.set_color_rgba8(r, g, b, a);
     if let Some(path) = path.finish() {
@@ -656,6 +678,37 @@ mod tests {
                 assert!(points.iter().any(|p| p.distance(v.pos) <= 1.001));
             }
         }
+    }
+
+    #[test]
+    fn general_face_has_no_translucent_diagonals() {
+        let mut solid = cubex_core::geometry::Solid::cube(1.);
+        solid.1 = true;
+        solid.0[4].hidden_edges = vec![0, 1, 2, 3];
+        let parts = [Surface {
+            part: 7,
+            trigram_rotation: None,
+            sub: 0,
+            solid,
+        }];
+        let cam = Camera {
+            q: DQuat::IDENTITY,
+            zoom: 1.,
+        };
+        let scene = Scene::new(&parts, cam, pos2(100., 100.), 80., None, &PALETTE);
+        let image = scene.raster(200).unwrap();
+        let mut min_alpha = 255;
+        for y in 40..160 {
+            for x in 40..160 {
+                min_alpha = min_alpha.min(image.pixel(x, y).unwrap().alpha());
+            }
+        }
+        assert_eq!(min_alpha, 255);
+
+        // With the border hidden, the live mesh should be opaque throughout.
+        let mesh = scene.mesh(1., None);
+        assert!(!mesh.indices.is_empty());
+        assert!(mesh.vertices.iter().all(|v| v.color.a() == 255));
     }
 
     #[test]
