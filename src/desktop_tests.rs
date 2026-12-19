@@ -679,3 +679,47 @@ fn butterfly_drag_tracks_both_arcs_and_lands_on_the_swapped_stickers() {
         app.preview = None;
     }
 }
+
+#[test]
+fn butterfly_preview_shows_dark_interior_instead_of_background() {
+    let entry = board::twistylab_entries()
+        .iter()
+        .find(|e| e.name == "Butterfly")
+        .unwrap();
+    let board = Board::Twistylab(
+        cubex_twistylab::Twistylab::load_with_geometry(&entry.code, Some(&entry.geometry)).unwrap(),
+    );
+    let palette = board
+        .palette()
+        .unwrap()
+        .into_iter()
+        .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+        .collect::<Vec<_>>();
+    let path = board.plan(&"UF2".to_string()).unwrap();
+    let preview = (path, std::f64::consts::FRAC_PI_2);
+    let cam = Camera::default();
+    let origin = egui::pos2(128., 128.);
+    let unit = 256. * 0.72 / 5.94;
+    let mut flat = board.observe();
+    for surface in &mut flat {
+        surface.double_sided = false;
+    }
+    let solid = board.observe();
+    let hollow = Scene::new(&flat, cam, origin, unit, Some(&preview), &palette)
+        .raster(256)
+        .unwrap();
+    let filled = Scene::new(&solid, cam, origin, unit, Some(&preview), &palette)
+        .raster(256)
+        .unwrap();
+    let mut covered = 0;
+    for (a, b) in hollow.pixels().iter().zip(filled.pixels().iter()) {
+        if a.alpha() == 0 && b.alpha() == 255 {
+            assert!(b.red() < 110 && b.green() < 110 && b.blue() < 130);
+            covered += 1;
+        }
+    }
+    assert!(
+        covered > 30,
+        "expected opened cut to be filled, got {covered}"
+    );
+}

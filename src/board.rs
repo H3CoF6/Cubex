@@ -63,6 +63,9 @@ pub struct Surface {
     pub sub: usize,
     pub solid: Solid,
     pub trigram_rotation: Option<usize>,
+    /// Closed solids can skip back faces; flat TwistyLab tiles need dark backs
+    /// so open cuts show the puzzle interior instead of the background.
+    pub double_sided: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -713,6 +716,7 @@ impl Puzzle for Board {
                     part,
                     sub: 0,
                     trigram_rotation: None,
+                    double_sided: false,
                     solid,
                 })
                 .collect(),
@@ -722,6 +726,7 @@ impl Puzzle for Board {
                     part,
                     sub,
                     solid,
+                    double_sided: false,
                     trigram_rotation: if matches!(self, Self::Bagua(_)) {
                         match part {
                             22 | 70 => Some(3),
@@ -743,6 +748,7 @@ impl Puzzle for Board {
                     sub,
                     solid,
                     trigram_rotation: None,
+                    double_sided: false,
                 })
                 .collect(),
             Self::Twistylab(t) => {
@@ -773,6 +779,7 @@ impl Puzzle for Board {
                                 }),
                             ),
                             trigram_rotation: None,
+                            double_sided: true,
                         }
                     })
                     .collect()

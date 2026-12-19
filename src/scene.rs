@@ -384,7 +384,8 @@ impl Scene {
             };
             for f in &surface.solid.0 {
                 let normal = rot * f.normal;
-                if (cam.q * normal).z < 0.001 {
+                let back = (cam.q * normal).z < 0.001;
+                if back && !(preview.is_some() && surface.double_sided) {
                     continue;
                 }
                 let vertices: Vec<_> = f
@@ -397,6 +398,7 @@ impl Scene {
                     .iter()
                     .map(|&v| origin + cam.vector(v) * scale)
                     .collect();
+                let normal = if back { -normal } else { normal };
                 projected.push(Projected {
                     bounds: eframe::egui::Rect::from_points(&screen),
                     screen,
@@ -408,15 +410,31 @@ impl Scene {
                         normal,
                         point: center,
                     },
-                    sticker: f.sticker,
-                    hidden_edges: f.hidden_edges.clone(),
+                    sticker: if back { None } else { f.sticker },
+                    hidden_edges: if back { vec![] } else { f.hidden_edges.clone() },
                     general: surface.solid.1,
                     trigram_rotation: surface.trigram_rotation,
                 });
             }
         }
         let mut faces = vec![];
-        for i in draw_order(&projected, cam.q.inverse() * V::Z) {
+        let order = if preview.is_some() && parts.iter().all(|surface| surface.double_sided) {
+            let mut order: Vec<_> = (0..projected.len()).collect();
+            order.sort_by(|&a, &b| {
+                let depth = |face: &Projected| {
+                    face.vertices
+                        .iter()
+                        .map(|&v| (cam.q * v).z)
+                        .sum::<f64>()
+                        / face.vertices.len() as f64
+                };
+                depth(&projected[a]).total_cmp(&depth(&projected[b]))
+            });
+            order
+        } else {
+            draw_order(&projected, cam.q.inverse() * V::Z)
+        };
+        for i in order {
             let face = &projected[i];
             let n = cam.q * face.normal;
             let brightness = (0.88 + 0.1 * n.y + 0.07 * n.z - 0.055 * n.x).clamp(0.76, 1.);
@@ -690,6 +708,7 @@ mod tests {
             trigram_rotation: None,
             sub: 0,
             solid,
+            double_sided: false,
         }];
         let cam = Camera {
             q: DQuat::IDENTITY,
@@ -720,6 +739,7 @@ mod tests {
             trigram_rotation: None,
             sub: 0,
             solid,
+            double_sided: false,
         }];
         let cam = Camera {
             q: DQuat::IDENTITY,
