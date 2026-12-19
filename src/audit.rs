@@ -26,14 +26,16 @@ fn interaction(board: &Board) -> Result<(), &'static str> {
             Board::Puppet(_) => 0.64,
             _ => 3.,
         };
-    let scene = Scene::new(
-        &board.observe(),
-        cam,
-        egui::pos2(128., 128.),
-        unit,
-        None,
-        palette,
-    );
+    let surfaces = board.observe();
+    if surfaces
+        .iter()
+        .flat_map(|surface| &surface.solid.0)
+        .filter_map(|face| face.sticker)
+        .any(|id| id >= palette.len())
+    {
+        return Err("missing_sticker_color");
+    }
+    let scene = Scene::new(&surfaces, cam, egui::pos2(128., 128.), unit, None, palette);
     let pixels = scene.raster(256).map_err(|_| "render")?;
     if !pixels.pixels().iter().any(|p| p.alpha() > 0) {
         return Err("empty_frame");

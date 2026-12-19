@@ -410,6 +410,8 @@ impl Board {
         match self {
             Self::Classic(_) | Self::Puppet(_) => None,
             Self::Wall(_) | Self::Bagua(_) => Some(PCUBES_PALETTE.to_vec()),
+            // Bandaged cube templates use the standard six sticker IDs without a palette.
+            Self::Pcubes(p) if p.controls.palette.is_empty() => Some(PCUBES_PALETTE.to_vec()),
             Self::Pcubes(p) => Some(p.controls.palette.clone()),
             Self::Twistylab(t) => Some(t.palette.clone()),
         }
