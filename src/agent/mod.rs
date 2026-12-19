@@ -193,7 +193,7 @@ pub fn scramble(length: usize, seed: Option<i128>) -> Vec<String> {
 
 fn api_endpoint(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
-    if base.ends_with("/v1") {
+    if base.ends_with("/v1") || base.ends_with("/v3") {
         format!("{base}/chat/completions")
     } else {
         format!("{base}/v1/chat/completions")
@@ -304,9 +304,7 @@ fn apply_stream_chunk(
         state.usage = Some(usage.clone());
     }
     if let Some(choice) = value.pointer("/choices/0") {
-        let delta = choice
-            .get("delta")
-            .or_else(|| choice.get("message"));
+        let delta = choice.get("delta").or_else(|| choice.get("message"));
         if let Some(role) = delta
             .and_then(|delta| delta.get("role"))
             .and_then(Value::as_str)
@@ -516,8 +514,7 @@ pub enum LiveEvent {
     Done(Value),
 }
 
-pub type LiveAsk<'a> =
-    dyn FnMut(&Value, &mut dyn FnMut(StreamEvent)) -> Result<Value, String> + 'a;
+pub type LiveAsk<'a> = dyn FnMut(&Value, &mut dyn FnMut(StreamEvent)) -> Result<Value, String> + 'a;
 
 /// Hooks used by the desktop to drive one live session.
 pub struct LiveHooks<'a> {
@@ -689,7 +686,7 @@ impl Player {
         Value::Object(event)
     }
 
-    fn request(&self, calls: i64, actions: i64, max_tokens: i64) -> Result<Value, String> {
+    fn request(&self, calls: i64, actions: i64, max_tokens: Option<i64>) -> Result<Value, String> {
         let mut state = json!({
             "view": self.view,
             "recent": self.recent.iter().cloned().collect::<Vec<_>>(),
@@ -708,10 +705,9 @@ impl Player {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         );
-        Ok(json!({
+        let mut request = json!({
             "model": self.model,
             "thinking": {"type": "enabled"},
-            "max_tokens": max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": [
@@ -721,7 +717,11 @@ impl Player {
                     {"type": "image_url", "image_url": {"url": url}}
                 ]}
             ]
-        }))
+        });
+        if let Some(limit) = max_tokens {
+            request["max_tokens"] = json!(limit);
+        }
+        Ok(request)
     }
 }
 
@@ -754,17 +754,26 @@ fn parse_choice(choice: &Value, remaining: i64) -> Result<Parsed, String> {
     })
 }
 
+fn output_limit(total: Option<i64>, per_call: Option<i64>, used: i64) -> Option<i64> {
+    total
+        .map(|n| n.saturating_sub(used))
+        .into_iter()
+        .chain(per_call)
+        .min()
+}
+
 pub fn run<F>(
     player: &mut Player,
     mut ask: F,
     calls: i64,
     actions: i64,
-    tokens: i64,
-    per_call: i64,
+    tokens: impl Into<Option<i64>>,
+    per_call: impl Into<Option<i64>>,
 ) -> Result<Value, String>
 where
     F: FnMut(&Value) -> Result<Value, String>,
 {
+    let (tokens, per_call) = (tokens.into(), per_call.into());
     let directory = player.run_dir.clone();
     let mut prompt_tokens = 0i64;
     let mut completion_tokens = 0i64;
@@ -775,8 +784,8 @@ where
     }
     for i in 1..=calls {
         let remaining = actions - player.actions;
-        let limit = (tokens - completion_tokens).min(per_call);
-        if remaining <= 0 || limit <= 0 {
+        let limit = output_limit(tokens, per_call, completion_tokens);
+        if remaining <= 0 || limit.is_some_and(|n| n <= 0) {
             break;
         }
         count = i;
@@ -944,9 +953,10 @@ pub fn run_live(
     hooks: &mut LiveHooks<'_>,
     calls: i64,
     actions: i64,
-    tokens: i64,
-    per_call: i64,
+    tokens: impl Into<Option<i64>>,
+    per_call: impl Into<Option<i64>>,
 ) -> Result<Value, String> {
+    let (tokens, per_call) = (tokens.into(), per_call.into());
     let directory = player.run_dir.clone();
     let mut prompt_tokens = 0i64;
     let mut completion_tokens = 0i64;
@@ -970,8 +980,8 @@ pub fn run_live(
             player.queue_message(message);
         }
         let remaining = actions - player.actions;
-        let limit = (tokens - completion_tokens).min(per_call);
-        if remaining <= 0 || limit <= 0 {
+        let limit = output_limit(tokens, per_call, completion_tokens);
+        if remaining <= 0 || limit.is_some_and(|n| n <= 0) {
             break;
         }
         count = i;

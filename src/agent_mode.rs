@@ -19,8 +19,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const TAB_BAR_H: f32 = 42.;
 const CALL_LIMIT: i64 = 10;
 const ACTION_LIMIT: i64 = 40;
-const TOKEN_LIMIT: i64 = 32000;
-const PER_CALL_LIMIT: i64 = 16384;
 
 fn green() -> C {
     C::from_rgb(34, 164, 110)
@@ -670,8 +668,8 @@ fn spawn_worker(init: WorkerInit) {
                     "created_unix": created_unix,
                     "calls": CALL_LIMIT,
                     "actions": ACTION_LIMIT,
-                    "tokens": TOKEN_LIMIT,
-                    "per_call": PER_CALL_LIMIT,
+                    "tokens": null,
+                    "per_call": null,
                 }),
             );
             let notes_path = agent_home().join("notes.db");
@@ -772,8 +770,8 @@ fn spawn_worker(init: WorkerInit) {
                 &mut hooks,
                 CALL_LIMIT,
                 ACTION_LIMIT,
-                TOKEN_LIMIT,
-                PER_CALL_LIMIT,
+                None,
+                None,
             )
         })();
         if let Err(error) = result {

@@ -13,8 +13,8 @@ struct Options {
     seed: Option<i128>,
     calls: i64,
     actions: i64,
-    per_call: i64,
-    tokens: i64,
+    per_call: Option<i64>,
+    tokens: Option<i64>,
     help: bool,
 }
 
@@ -28,8 +28,8 @@ impl Default for Options {
             seed: None,
             calls: 10,
             actions: 40,
-            per_call: 16384,
-            tokens: 32000,
+            per_call: None,
+            tokens: None,
             help: false,
         }
     }
@@ -100,30 +100,28 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                     .map_err(|_| "argument --actions: invalid int value".to_owned())?
             }
             "--per-call" => {
-                options.per_call = value("--per-call")?
-                    .parse()
-                    .map_err(|_| "argument --per-call: invalid int value".to_owned())?
+                options.per_call = Some(
+                    value("--per-call")?
+                        .parse()
+                        .map_err(|_| "argument --per-call: invalid int value".to_owned())?,
+                )
             }
             "--tokens" => {
-                options.tokens = value("--tokens")?
-                    .parse()
-                    .map_err(|_| "argument --tokens: invalid int value".to_owned())?
+                options.tokens = Some(
+                    value("--tokens")?
+                        .parse()
+                        .map_err(|_| "argument --tokens: invalid int value".to_owned())?,
+                )
             }
             _ => return Err(format!("unrecognized argument: {arg}")),
         }
         index += 1;
     }
-    if [
-        options.length,
-        options.calls,
-        options.actions,
-        options.tokens,
-        options.per_call,
-    ]
-    .into_iter()
-    .min()
-    .unwrap_or(0)
-        <= 0
+    if options.length <= 0
+        || options.calls <= 0
+        || options.actions <= 0
+        || options.tokens.is_some_and(|n| n <= 0)
+        || options.per_call.is_some_and(|n| n <= 0)
     {
         return Err("budgets and length must be positive".into());
     }
