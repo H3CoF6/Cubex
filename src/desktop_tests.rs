@@ -167,7 +167,7 @@ fn puppet_bandaged_corner_drags_as_one_piece() {
                 .pick(Pos2::ZERO + cam.vector(V::new(x, 1., 1.5)) * 80.)
                 .unwrap();
             let delta = cam.vector(V::Y) * 40.;
-            let lock = DragAxis::pick(&board, hit, cam, delta).unwrap();
+            let lock = DragAxis::pick(&board, hit, cam, delta, false).unwrap();
             let name = lock
                 .name(&board, hit, lock.tangent.dot(delta) > 0., false)
                 .unwrap();
@@ -624,5 +624,58 @@ fn mcp_turns_preview_then_land_without_echoing_to_server() {
         assert_eq!(app.session.is_solved(), solved);
         assert!(app.preview.is_none() && app.mcp_target.is_none());
         assert!(!app.mcp_dirty);
+    }
+}
+
+#[test]
+fn butterfly_drag_tracks_both_arcs_and_lands_on_the_swapped_stickers() {
+    let mut app = Cubex::default();
+    let entry = board::twistylab_entries()
+        .iter()
+        .find(|e| e.name == "Butterfly")
+        .unwrap();
+    let t =
+        cubex_twistylab::Twistylab::load_with_geometry(&entry.code, Some(&entry.geometry)).unwrap();
+    app.session = Session::new(Board::Twistylab(t.clone()));
+    assert_eq!(t.moves.len(), 12);
+    for name in &t.moves {
+        let path = app.session.puzzle().plan(name).unwrap();
+        let rotation = DQuat::from_axis_angle(path.axis, path.angle);
+        let after = t.attempt(name).unwrap().stickers();
+        let before = t.stickers();
+        for &i in &path.moving {
+            let end = rotation * t.centers[i];
+            let j = path
+                .moving
+                .iter()
+                .copied()
+                .find(|&j| end.distance(t.centers[j]) < 1e-4)
+                .unwrap();
+            assert_ne!(i, j);
+            assert_eq!(
+                before[t.sticker_of_facelet[i]],
+                after[t.sticker_of_facelet[j]]
+            );
+        }
+        let part = path.moving[0];
+        let hit = Hit {
+            part,
+            sub: 0,
+            normal: t.face_normals[part],
+            point: t.centers[part],
+        };
+        app.drag = Some(Drag {
+            start: Pos2::ZERO,
+            hit: Some(hit),
+            locked: None,
+        });
+        let tangent = app.cam.vector(path.axis.cross(hit.point)).normalized();
+        for sign in [1., -1.] {
+            app.drag_turn(hit, tangent * sign * 50., 80., false);
+            let (preview, angle) = app.preview.as_ref().unwrap();
+            assert_eq!(&preview.name, name);
+            assert!((angle.to_degrees() - f64::from(sign) * 90.).abs() < 1e-4);
+        }
+        app.preview = None;
     }
 }

@@ -287,10 +287,7 @@ impl Twistylab {
                 let mut centers3 = Vec::with_capacity(count);
                 let mut normals3 = Vec::with_capacity(count);
                 for poly in &geometry.faces {
-                    let points: Vec<V> = poly
-                        .iter()
-                        .map(|p| V::new(p[0], p[1], p[2]))
-                        .collect();
+                    let points: Vec<V> = poly.iter().map(|p| V::new(p[0], p[1], p[2])).collect();
                     let center = points.iter().copied().sum::<V>() / points.len() as f64;
                     let mut out = V::ZERO;
                     for (i, a) in points.iter().enumerate() {
@@ -351,36 +348,36 @@ impl Twistylab {
                 slots.iter().map(|&i| centers[i]).sum::<V>() / slots.len() as f64
             };
             let (axis, angle) = if has_3d {
-                let mut cross_sum = V::ZERO;
-                let mut dot_sum = 0.0;
-                let mut first: Option<(V, V)> = None;
-                for (&from, &to) in &layer {
-                    if from == to {
-                        continue;
+                // The axial component of a sticker position is unchanged.
+                // Including it in the dot product shortens every outer turn.
+                let pairs = layer
+                    .iter()
+                    .filter(|(i, j)| i != j)
+                    .map(|(&i, &j)| (centers[slot_to_facelet[i]], centers[slot_to_facelet[j]]));
+                let cross = pairs.clone().map(|(a, b)| a.cross(b)).sum::<V>();
+                if cross.length() > 1e-9 {
+                    let axis = cross.normalize();
+                    let dot = pairs
+                        .map(|(a, b)| axis.cross(a).dot(axis.cross(b)))
+                        .sum::<f64>();
+                    (axis, cross.length().atan2(dot))
+                } else if !affected.is_empty() {
+                    // For a half turn the cross products cancel in pairs.
+                    // Each pair's midpoint lies on the rotation axis.
+                    let mut axis = pairs
+                        .clone()
+                        .map(|(a, b)| a + b)
+                        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                        .unwrap_or_default();
+                    if axis.length_squared() < 1e-12 {
+                        // A central slice can have only antipodal pairs.
+                        let first = pairs.clone().next().unwrap().0;
+                        axis = pairs
+                            .map(|(a, _)| first.cross(a))
+                            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                            .unwrap_or_default();
                     }
-                    let a = centers[slot_to_facelet[from]];
-                    let b = centers[slot_to_facelet[to]];
-                    cross_sum += a.cross(b);
-                    dot_sum += a.dot(b);
-                    first.get_or_insert((a, b));
-                }
-                let len = cross_sum.length();
-                if len > 1e-12 {
-                    let axis = cross_sum / len;
-                    (axis, len.atan2(dot_sum))
-                } else if let Some((a, b)) = first {
-                    let axis = a.cross(b);
-                    let axis = if axis.length_squared() > 1e-12 {
-                        axis.normalize()
-                    } else {
-                        normal
-                    };
-                    let angle = a
-                        .normalize_or_zero()
-                        .dot(b.normalize_or_zero())
-                        .clamp(-1.0, 1.0)
-                        .acos();
-                    (axis, angle)
+                    (axis.try_normalize().unwrap_or(normal), std::f64::consts::PI)
                 } else {
                     (normal, 0.0)
                 }
@@ -444,6 +441,10 @@ impl Twistylab {
 
     pub fn is_solved(&self) -> bool {
         self.mechanism.is_solved()
+    }
+
+    pub fn inverse_name(&self, name: &str) -> Option<&str> {
+        self.inverse_names.get(name).map(String::as_str)
     }
 
     pub fn has_move(&self, name: &str) -> bool {

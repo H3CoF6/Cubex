@@ -41,8 +41,36 @@ struct DragAxis {
 }
 
 impl DragAxis {
-    fn pick(board: &Board, hit: Hit, cam: Camera, delta: Vec2) -> Option<Self> {
-        let axes = board.drag_axes();
+    fn pick(board: &Board, hit: Hit, cam: Camera, delta: Vec2, half: bool) -> Option<Self> {
+        let mut axes = board.drag_axes();
+        // Rank only moves that actually carry the grabbed sticker. Edge
+        // puzzles have many nearly parallel screen tangents on distant cuts.
+        if let Board::Twistylab(t) = board
+            && t.has_3d
+        {
+            axes.retain(|&(id, normal, pivot)| {
+                let name = &t.moves[id];
+                if !t.moving[name].contains(&hit.part) {
+                    return false;
+                }
+                let positive = cam.vector(normal.cross(hit.point - pivot)).dot(delta) > 0.;
+                board
+                    .drag_name(id, hit.point, positive, half)
+                    .is_some_and(|name| t.preview(&name).is_ok())
+            });
+        }
+        if let Board::Pcubes(p) = board {
+            axes.retain(|&(id, normal, pivot)| {
+                let positive = cam.vector(normal.cross(hit.point - pivot)).dot(delta) > 0.;
+                board
+                    .drag_name(id, hit.point, positive, half)
+                    .is_some_and(|name| {
+                        p.assembly
+                            .select_turn(&name)
+                            .is_ok_and(|plan| plan.moving.contains(&hit.part))
+                    })
+            });
+        }
         let Board::Puppet(assembly) = board else {
             let (axis, tangent) = hit.drag_axis(cam, delta, &axes)?;
             return Some(Self {
@@ -697,7 +725,7 @@ impl Cubex {
             if delta.length() <= 6. {
                 return;
             }
-            drag.locked = DragAxis::pick(board, hit, self.cam, delta);
+            drag.locked = DragAxis::pick(board, hit, self.cam, delta, half);
         }
         let Some(lock) = drag.locked else { return };
         let distance = delta.dot(lock.tangent) / (scale * 1.25);
@@ -711,7 +739,7 @@ impl Cubex {
         };
         // While the pointer follows one directed move the pose is unchanged.
         // Reuse the sweep until the sign or requested move changes.
-        let path = match previous {
+        let mut path = match previous {
             Some((path, _)) if path.name == name => path,
             _ => match board.trace(&name) {
                 Ok(path) if path.moving.contains(&hit.part) => path,
@@ -722,6 +750,14 @@ impl Cubex {
                 }
             },
         };
+        // A self-inverse edge move has one discrete name but two arcs.
+        // Recompute the sign even when reusing the same preview on reversal.
+        if let Board::Twistylab(t) = board
+            && t.has_3d
+            && (path.angle.abs() - std::f64::consts::PI).abs() < 1e-8
+        {
+            path.angle = path.angle.copysign(f64::from(distance));
+        }
         let requested = path.angle * f64::from(distance.abs().min(1.));
         let angle = if requested.abs() >= path.limit().abs() {
             self.blocked = path.contact.map(|reason| (name, reason));

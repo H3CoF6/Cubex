@@ -561,7 +561,11 @@ impl Board {
             }
             Self::Twistylab(t) => {
                 if t.has_3d {
-                    (0..3).map(|i| (i, V::AXES[i], V::ZERO)).collect()
+                    t.moves
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| (i, t.move_axis[name], t.pivots[name]))
+                        .collect()
                 } else {
                     vec![(0, t.normal, V::ZERO)]
                 }
@@ -617,6 +621,14 @@ impl Board {
                     .or_else(|| p.controls.drag_steps.get(&key))
                     .or_else(|| p.controls.drag_moves.get(&key))
                     .cloned()
+            }
+            Self::Twistylab(t) if t.has_3d => {
+                let name = t.moves.get(axis)?;
+                Some(if positive {
+                    name.clone()
+                } else {
+                    t.inverse_name(name)?.to_owned()
+                })
             }
             Self::Twistylab(t) => t.drag_move(point, positive, half),
         }
@@ -747,13 +759,16 @@ impl Puzzle for Board {
                                     vertices: vertices.clone(),
                                     normal,
                                     hidden_edges: vec![],
-                                    sticker: Some(
-                                        t.color_index(
-                                            stickers.get(slot).map_or("", String::as_str),
-                                        ),
-                                    ),
+                                    sticker: Some(t.color_index(
+                                        stickers.get(slot).map_or("", String::as_str),
+                                    )),
                                 }],
-                                false,
+                                // Curved cuts can produce concave stickers.
+                                vertices.iter().enumerate().any(|(i, &a)| {
+                                    let b = vertices[(i + 1) % vertices.len()];
+                                    let c = vertices[(i + 2) % vertices.len()];
+                                    (b - a).cross(c - b).dot(normal) < -1e-8
+                                }),
                             ),
                             trigram_rotation: None,
                         }

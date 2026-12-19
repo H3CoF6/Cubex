@@ -47,7 +47,7 @@ fn interaction(board: &Board) -> Result<(), &'static str> {
             };
             picked = true;
             for delta in [Vec2::X, Vec2::Y, Vec2::splat(1.), egui::vec2(1., -1.)] {
-                let Some(lock) = DragAxis::pick(board, hit, cam, delta * 60.) else {
+                let Some(lock) = DragAxis::pick(board, hit, cam, delta * 60., false) else {
                     continue;
                 };
                 for positive in [lock.tangent.dot(delta) > 0., lock.tangent.dot(delta) < 0.] {
