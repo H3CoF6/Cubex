@@ -1,6 +1,7 @@
 use board::{Board, Path};
 use cubex::mcp::{McpConfig, McpInit, McpRuntime};
 use cubex::{Category, board, cubes, scene};
+mod agent_mode;
 mod icons;
 
 mod ui;
@@ -472,6 +473,7 @@ pub struct Cubex {
     pub mcp_server: McpRuntime,
     pub mcp_dirty: bool,
     mcp_target: Option<Board>,
+    pub agent: agent_mode::AgentMode,
 }
 
 impl Default for Cubex {
@@ -504,6 +506,7 @@ impl Default for Cubex {
             mcp_server: McpRuntime::new(),
             mcp_dirty: false,
             mcp_target: None,
+            agent: agent_mode::AgentMode::load(),
         }
     }
 }

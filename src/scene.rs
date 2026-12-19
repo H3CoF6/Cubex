@@ -212,9 +212,8 @@ fn triangulate(points: &[Pos2]) -> Vec<Vec<Pos2>> {
         .map(|(a, b)| a.x * b.y - b.x * a.y)
         .sum::<f32>();
     let sign = if area >= 0. { 1. } else { -1. };
-    let cross = |a: Pos2, b: Pos2, c: Pos2| {
-        sign * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
-    };
+    let cross =
+        |a: Pos2, b: Pos2, c: Pos2| sign * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
     let mut remaining: Vec<usize> = (0..n).collect();
     let mut out = Vec::with_capacity(n - 2);
     let mut guard = 0;
@@ -235,9 +234,7 @@ fn triangulate(points: &[Pos2]) -> Vec<Vec<Pos2>> {
                     return false;
                 }
                 let p = points[j];
-                cross(a, b, p) >= -1e-5
-                    && cross(b, c, p) >= -1e-5
-                    && cross(c, a, p) >= -1e-5
+                cross(a, b, p) >= -1e-5 && cross(b, c, p) >= -1e-5 && cross(c, a, p) >= -1e-5
             });
             if !contains {
                 out.push(vec![a, b, c]);
@@ -439,10 +436,7 @@ impl Scene {
             let mut order: Vec<_> = (0..projected.len()).collect();
             order.sort_by(|&a, &b| {
                 let depth = |face: &Projected| {
-                    face.vertices
-                        .iter()
-                        .map(|&v| (cam.q * v).z)
-                        .sum::<f64>()
+                    face.vertices.iter().map(|&v| (cam.q * v).z).sum::<f64>()
                         / face.vertices.len() as f64
                 };
                 depth(&projected[a]).total_cmp(&depth(&projected[b]))

@@ -14,13 +14,13 @@ fn gallery_puzzles_load_and_reverse_every_scramble_move() {
         assert!(!spec.name.is_empty());
     }
     let start = board::BUILTIN_CUBES + board::catalog_entries().len();
-    for offset in 0..entries.len() {
+    for (offset, entry) in entries.iter().enumerate() {
         let board = std::panic::catch_unwind(|| Board::load(start + offset))
-            .unwrap_or_else(|_| panic!("load {}", entries[offset].name));
-        assert!(!board.observe().is_empty(), "{}", entries[offset].name);
-        assert!(board.is_solved(), "{}", entries[offset].name);
+            .unwrap_or_else(|_| panic!("load {}", entry.name));
+        assert!(!board.observe().is_empty(), "{}", entry.name);
+        assert!(board.is_solved(), "{}", entry.name);
         let moves = board.scramble_options();
-        assert!(!moves.is_empty(), "{}", entries[offset].name);
+        assert!(!moves.is_empty(), "{}", entry.name);
         let mut verified = 0usize;
         for name in moves {
             let Some(moved) = board.attempt(&name) else {
@@ -33,14 +33,14 @@ fn gallery_puzzles_load_and_reverse_every_scramble_move() {
             };
             let back = moved
                 .attempt(&inverse)
-                .unwrap_or_else(|| panic!("{} cannot reverse {name}", entries[offset].name));
+                .unwrap_or_else(|| panic!("{} cannot reverse {name}", entry.name));
             assert!(
                 back.is_solved(),
                 "{} did not solve after {name}",
-                entries[offset].name
+                entry.name
             );
             verified += 1;
         }
-        assert!(verified > 0, "{} has no opening move", entries[offset].name);
+        assert!(verified > 0, "{} has no opening move", entry.name);
     }
 }

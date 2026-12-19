@@ -104,7 +104,16 @@ impl Assembly {
         for (part, body) in self.parts.iter().enumerate() {
             for face in body.surface.iter().flat_map(|s| &s.0) {
                 if !face.hidden_edges.is_empty()
-                    && !matches!(rule, DistinctColors | Pattern | ColorPattern | SavedPatterns | AdjoiningSameColors | RowsColsDistinct | RowsColsDiagDistinct)
+                    && !matches!(
+                        rule,
+                        DistinctColors
+                            | Pattern
+                            | ColorPattern
+                            | SavedPatterns
+                            | AdjoiningSameColors
+                            | RowsColsDistinct
+                            | RowsColsDiagDistinct
+                    )
                 {
                     continue;
                 }
@@ -342,12 +351,7 @@ impl Assembly {
             for (index, axis) in axes.iter().enumerate() {
                 let normal = self.frame.rotation * axis.normal;
                 let pivot = self.frame.apply(axis.pivot);
-                let (lo, hi) = super::layers::projection(
-                    &part.logical,
-                    *pose,
-                    normal,
-                    pivot,
-                );
+                let (lo, hi) = super::layers::projection(&part.logical, *pose, normal, pivot);
                 let span = axis.span(lo, hi);
                 if span.start() == span.end() {
                     coords[index] = Some(*span.start());
@@ -393,8 +397,7 @@ impl Assembly {
                         || a2 == b2
                         || (diagonal
                             && ((a1 == a2 && b1 == b2)
-                                || (a1 + a2 == 3 && b1 + b2 == 3 && a1 == 3 - a2
-                                    && b1 == 3 - b2)));
+                                || (a1 + a2 == 3 && b1 + b2 == 3 && a1 == 3 - a2 && b1 == 3 - b2)));
                     if same {
                         return false;
                     }
@@ -497,7 +500,11 @@ impl Assembly {
         }
         if self.stickers().count() != home.len() {
             if debug {
-                eprintln!("pattern count {} vs {}", self.stickers().count(), home.len());
+                eprintln!(
+                    "pattern count {} vs {}",
+                    self.stickers().count(),
+                    home.len()
+                );
             }
             return false;
         }
@@ -516,7 +523,10 @@ impl Assembly {
                 .find(|(i, t)| !used[*i] && s.same_slot(**t))
             else {
                 if debug {
-                    eprintln!("pattern miss at center {:?} normal {:?} color {}", s.center, s.normal, s.color);
+                    eprintln!(
+                        "pattern miss at center {:?} normal {:?} color {}",
+                        s.center, s.normal, s.color
+                    );
                 }
                 return false;
             };

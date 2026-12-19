@@ -2,13 +2,14 @@
 //! receives filtered observations, receipts and its own scoped notes.
 mod cli;
 mod notes;
-pub mod tools;
 pub mod toolbox;
+pub mod tools;
 
 pub use cli::main as cli_main;
 pub use notes::Notebook;
 pub use toolbox::{ToolResponse, Toolbox};
 
+use crate::Board;
 use crate::observation::Table;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
@@ -233,6 +234,39 @@ pub fn complete_at(request: &Value, key: &str, base_url: &str) -> Result<Value, 
     serde_json::from_str(&raw).map_err(|e| e.to_string())
 }
 
+/// Events sent from the live headless loop to a desktop view.
+#[derive(Clone)]
+pub enum LiveEvent {
+    Board {
+        board: Box<Board>,
+        moves: Vec<String>,
+        actions: i64,
+        applied: i64,
+        blocked: i64,
+        solved: bool,
+    },
+    Say(String),
+    Thinking(String),
+    ToolCall {
+        action: Value,
+        receipt: Value,
+    },
+    Status {
+        state: String,
+        detail: String,
+    },
+    Error(String),
+    Done(Value),
+}
+
+/// Hooks used by the desktop to drive one live session.
+pub struct LiveHooks<'a> {
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub messages: &'a mut dyn FnMut() -> Vec<String>,
+    pub emit: &'a mut dyn FnMut(LiveEvent),
+    pub ask: &'a mut dyn FnMut(&Value) -> Result<Value, String>,
+}
+
 pub struct Player {
     toolbox: Toolbox,
     run_dir: PathBuf,
@@ -241,6 +275,7 @@ pub struct Player {
     recent: VecDeque<Value>,
     memo: String,
     feedback: Vec<Value>,
+    inbox: Vec<String>,
     pub actions: i64,
     pub applied: i64,
     pub blocked: i64,
@@ -267,6 +302,7 @@ impl Player {
             recent: VecDeque::new(),
             memo: String::new(),
             feedback: Vec::new(),
+            inbox: Vec::new(),
             actions: 0,
             applied: 0,
             blocked: 0,
@@ -297,6 +333,14 @@ impl Player {
 
     pub fn system(&self) -> &str {
         &self.system
+    }
+
+    pub fn queue_message(&mut self, message: String) {
+        self.inbox.push(message);
+    }
+
+    pub fn is_solved(&self) -> bool {
+        self.toolbox.is_solved()
     }
 
     pub fn solved(&self) -> bool {
@@ -386,7 +430,7 @@ impl Player {
     }
 
     fn request(&self, calls: i64, actions: i64, max_tokens: i64) -> Result<Value, String> {
-        let state = json!({
+        let mut state = json!({
             "view": self.view,
             "recent": self.recent.iter().cloned().collect::<Vec<_>>(),
             "memo": self.memo,
@@ -395,6 +439,9 @@ impl Player {
             "remaining_calls": calls,
             "remaining_actions": actions,
         });
+        if !self.inbox.is_empty() {
+            state["user_messages"] = json!(self.inbox);
+        }
         let state_text = serde_json::to_string(&state).map_err(|e| e.to_string())?;
         let bytes = fs::read(self.run_dir.join(&self.image)).map_err(|e| e.to_string())?;
         let url = format!(
@@ -594,5 +641,240 @@ where
         "image": player.image,
     });
     save(&directory.join("result.json"), &result)?;
+    Ok(result)
+}
+
+fn emit_board(player: &Player, emit: &mut dyn FnMut(LiveEvent)) {
+    emit(LiveEvent::Board {
+        board: Box::new(player.toolbox.board().clone()),
+        moves: player.toolbox.table().applied_moves(),
+        actions: player.actions,
+        applied: player.applied,
+        blocked: player.blocked,
+        solved: player.is_solved(),
+    });
+}
+
+fn message_text(response: &Value) -> Option<String> {
+    response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn reasoning_text(response: &Value) -> Option<String> {
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(text) = response
+            .pointer(&format!("/choices/0/message/{key}"))
+            .and_then(Value::as_str)
+            && !text.trim().is_empty()
+        {
+            return Some(text.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Desktop loop. Shares the request, debug-log and tool semantics of [`run`]
+/// but reports live board and chat events and can stop between actions.
+pub fn run_live(
+    player: &mut Player,
+    hooks: &mut LiveHooks<'_>,
+    calls: i64,
+    actions: i64,
+    tokens: i64,
+    per_call: i64,
+) -> Result<Value, String> {
+    let directory = player.run_dir.clone();
+    let mut prompt_tokens = 0i64;
+    let mut completion_tokens = 0i64;
+    let mut status = "budget".to_owned();
+    let mut count = 0i64;
+    if player.solved() {
+        return Err("initial position is already solved".into());
+    }
+    emit_board(player, hooks.emit);
+    let mut stopped = false;
+    for i in 1..=calls {
+        if (hooks.cancelled)() {
+            status = "stopped".into();
+            break;
+        }
+        for message in (hooks.messages)() {
+            player.queue_message(message);
+        }
+        let remaining = actions - player.actions;
+        let limit = (tokens - completion_tokens).min(per_call);
+        if remaining <= 0 || limit <= 0 {
+            break;
+        }
+        count = i;
+        let folder = directory.join(format!("{i:03}"));
+        fs::create_dir(&folder).map_err(|e| e.to_string())?;
+        let request = player.request(calls - i + 1, remaining, limit)?;
+        player.inbox.clear();
+        save(&folder.join("request.json"), &request)?;
+        save(
+            &folder.join("view.json"),
+            &json!({"image": player.image, "view": player.view}),
+        )?;
+        let state_text = request
+            .pointer("/messages/1/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing state text".to_owned())?;
+        let state: Value = serde_json::from_str(state_text).map_err(|e| e.to_string())?;
+        save(&folder.join("input.json"), &state)?;
+        let start = Instant::now();
+        let mut events: Vec<Value> = Vec::new();
+        let mut failed = false;
+        (hooks.emit)(LiveEvent::Status {
+            state: "running".into(),
+            detail: "thinking".into(),
+        });
+        match (hooks.ask)(&request) {
+            Err(error) => {
+                if (hooks.cancelled)() {
+                    status = "stopped".into();
+                    stopped = true;
+                    events.push(json!({"error": "stopped"}));
+                } else {
+                    status = "error".into();
+                    events.push(json!({"error": error.clone()}));
+                    (hooks.emit)(LiveEvent::Error(error));
+                    failed = true;
+                }
+            }
+            Ok(response) => {
+                save(&folder.join("response.json"), &response)?;
+                if let Some(thinking) = reasoning_text(&response) {
+                    (hooks.emit)(LiveEvent::Thinking(thinking));
+                }
+                let raw = message_text(&response).unwrap_or_default();
+                let parsed = (|| -> Result<Parsed, String> {
+                    let usage = response
+                        .get("usage")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| "missing usage".to_owned())?;
+                    let prompt = usage
+                        .get("prompt_tokens")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| "missing prompt_tokens".to_owned())?;
+                    let completion = usage
+                        .get("completion_tokens")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| "missing completion_tokens".to_owned())?;
+                    prompt_tokens += prompt;
+                    completion_tokens += completion;
+                    let choice = response
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .and_then(|choices| choices.first())
+                        .ok_or_else(|| "missing choice".to_owned())?;
+                    parse_choice(choice, remaining)
+                })();
+                match parsed {
+                    Err(error) => {
+                        if !raw.trim().is_empty() {
+                            (hooks.emit)(LiveEvent::Say(raw));
+                        }
+                        status = "error".into();
+                        events.push(json!({"error": error.clone()}));
+                        (hooks.emit)(LiveEvent::Error(error));
+                        failed = true;
+                    }
+                    Ok(parsed) => {
+                        player.feedback.clear();
+                        match parsed {
+                            Parsed::Retry(error) => {
+                                if !raw.trim().is_empty() {
+                                    (hooks.emit)(LiveEvent::Say(raw));
+                                }
+                                player
+                                    .feedback
+                                    .push(json!({"error": error, "retry": RETRY}));
+                                events.push(json!({"error": error}));
+                            }
+                            Parsed::Batch(memo, batch) => {
+                                player.memo = memo;
+                                if !player.memo.trim().is_empty() {
+                                    (hooks.emit)(LiveEvent::Say(player.memo.clone()));
+                                }
+                                (hooks.emit)(LiveEvent::Status {
+                                    state: "running".into(),
+                                    detail: "acting".into(),
+                                });
+                                for action in batch {
+                                    if (hooks.cancelled)() {
+                                        status = "stopped".into();
+                                        stopped = true;
+                                        break;
+                                    }
+                                    let event = player.execute(&action);
+                                    (hooks.emit)(LiveEvent::ToolCall {
+                                        action: Value::Object(action.clone()),
+                                        receipt: event
+                                            .get("receipt")
+                                            .cloned()
+                                            .unwrap_or(Value::Null),
+                                    });
+                                    emit_board(player, hooks.emit);
+                                    events.push(event.clone());
+                                    save(
+                                        &folder.join("events.json"),
+                                        &Value::Array(events.clone()),
+                                    )?;
+                                    if player.solved() {
+                                        status = "solved".into();
+                                        break;
+                                    }
+                                    let receipt = event.get("receipt");
+                                    let has_error =
+                                        receipt.and_then(|value| value.get("error")).is_some();
+                                    let blocked = receipt
+                                        .and_then(|value| value.get("outcome"))
+                                        .and_then(Value::as_str)
+                                        == Some("blocked");
+                                    if has_error || blocked {
+                                        break;
+                                    }
+                                }
+                                if player.solved() {
+                                    status = "solved".into();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        save(&folder.join("events.json"), &Value::Array(events.clone()))?;
+        let elapsed = start.elapsed().as_secs_f64();
+        let rounded = (elapsed * 1000.0).round() / 1000.0;
+        save(
+            &folder.join("timing.json"),
+            &json!({"elapsed_seconds": rounded}),
+        )?;
+        let encoded = serde_json::to_string(&events).map_err(|e| e.to_string())?;
+        println!("{} {}", i, encoded.chars().take(600).collect::<String>());
+        let _ = io::stdout().flush();
+        if stopped || status == "solved" || failed {
+            break;
+        }
+    }
+    let usage = json!({
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+    });
+    let result = json!({
+        "status": status,
+        "calls": count,
+        "actions": player.actions,
+        "applied": player.applied,
+        "blocked": player.blocked,
+        "usage": usage,
+        "image": player.image,
+    });
+    save(&directory.join("result.json"), &result)?;
+    (hooks.emit)(LiveEvent::Done(result.clone()));
     Ok(result)
 }

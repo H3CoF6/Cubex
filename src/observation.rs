@@ -174,6 +174,16 @@ impl Table {
         self.session.puzzle()
     }
 
+    /// Names of all moves that actually changed the board, in order.
+    pub fn applied_moves(&self) -> Vec<String> {
+        self.session
+            .events()
+            .iter()
+            .filter(|event| matches!(event.outcome, Outcome::Applied))
+            .map(|event| event.action.clone())
+            .collect()
+    }
+
     /// Replace the live puzzle position while preserving the observation
     /// camera, solved reference and image settings.
     pub fn sync_board(&mut self, board: Board) {

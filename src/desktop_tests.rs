@@ -741,7 +741,7 @@ fn butterfly_preview_shows_dark_interior_instead_of_background() {
         .into_iter()
         .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
         .collect::<Vec<_>>();
-    let path = board.plan(&"UF2".to_string()).unwrap();
+    let path = board.plan("UF2").unwrap();
     let preview = (path, std::f64::consts::FRAC_PI_2);
     let cam = Camera::default();
     let origin = egui::pos2(128., 128.);

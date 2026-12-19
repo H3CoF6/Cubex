@@ -19,6 +19,12 @@ pub enum Icon {
     Upload,
     Check,
     Close,
+    Stop,
+    History,
+    Grid,
+    Tabs,
+    Send,
+    Lock,
 }
 
 const MOON: &[(f32, f32)] = &[
@@ -154,7 +160,12 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
             let end = (r * cos, r * sin);
             let tangent = (-sin, cos);
             let normal = (cos, sin);
-            let back = |k: f32| (end.0 - tangent.0 * 0.34 + normal.0 * k, end.1 - tangent.1 * 0.34 + normal.1 * k);
+            let back = |k: f32| {
+                (
+                    end.0 - tangent.0 * 0.34 + normal.0 * k,
+                    end.1 - tangent.1 * 0.34 + normal.1 * k,
+                )
+            };
             let tip = (end.0 + tangent.0 * 0.08, end.1 + tangent.1 * 0.08);
             line(&[back(0.26), tip, back(-0.26)]);
         }
@@ -188,6 +199,58 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
         Icon::Close => {
             line(&[(-0.55, -0.55), (0.55, 0.55)]);
             line(&[(-0.55, 0.55), (0.55, -0.55)]);
+        }
+        Icon::Stop => {
+            closed(&[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]);
+        }
+        Icon::History => {
+            let r = 0.7;
+            let a0 = -0.5_f32;
+            let a1 = 4.2_f32;
+            let steps = 24;
+            let arc: Vec<(f32, f32)> = (0..=steps)
+                .map(|i| {
+                    let a = a0 + (a1 - a0) * i as f32 / steps as f32;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect();
+            line(&arc);
+            line(&[(0., 0.), (0., -0.38)]);
+            line(&[(0., 0.), (0.3, 0.16)]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(-0.6, -0.6), (0.6, -0.6), (-0.6, 0.6), (0.6, 0.6)] {
+                closed(&[
+                    (x - 0.28, y - 0.28),
+                    (x + 0.28, y - 0.28),
+                    (x + 0.28, y + 0.28),
+                    (x - 0.28, y + 0.28),
+                ]);
+            }
+        }
+        Icon::Tabs => {
+            line(&[(-0.85, -0.6), (-0.1, -0.6), (0.12, -0.32), (0.85, -0.32)]);
+            closed(&[(-0.85, -0.6), (-0.85, 0.62), (0.85, 0.62), (0.85, -0.32)]);
+        }
+        Icon::Send => {
+            line(&[
+                (-0.8, 0.),
+                (0.82, -0.68),
+                (0.32, 0.78),
+                (0.02, 0.06),
+                (-0.8, 0.),
+            ]);
+            line(&[(0.02, 0.06), (0.82, -0.68)]);
+        }
+        Icon::Lock => {
+            closed(&[(-0.56, -0.05), (0.56, -0.05), (0.56, 0.8), (-0.56, 0.8)]);
+            let arc: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI - std::f32::consts::PI * i as f32 / 12.;
+                    (0.36 * a.cos(), -0.05 + 0.36 * a.sin())
+                })
+                .collect();
+            line(&arc);
         }
     }
 }

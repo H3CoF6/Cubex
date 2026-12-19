@@ -45,12 +45,7 @@ fn unit(v: V) -> Result<V> {
 }
 
 fn span(axis: &Axis, piece: &Piece) -> RangeInclusive<usize> {
-    let (lo, hi) = layers::projection(
-        &piece.solids,
-        Pose::HOME,
-        axis.normal,
-        axis.pivot,
-    );
+    let (lo, hi) = layers::projection(&piece.solids, Pose::HOME, axis.normal, axis.pivot);
     axis.span(lo, hi)
 }
 
@@ -453,8 +448,8 @@ impl Builder {
             for solid in &piece.solids {
                 for face in &solid.0 {
                     let Some(color) = face.sticker else { continue };
-                    let center = face.vertices.iter().copied().sum::<V>()
-                        / face.vertices.len() as f64;
+                    let center =
+                        face.vertices.iter().copied().sum::<V>() / face.vertices.len() as f64;
                     stickers.push((center, face.normal, color));
                 }
             }

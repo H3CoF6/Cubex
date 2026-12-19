@@ -44,10 +44,12 @@ pub struct Notebook {
 impl Notebook {
     pub fn open(path: &Path, puzzle: &str, game: &str) -> Result<Self, String> {
         let db = Connection::open(path).map_err(|e| e.to_string())?;
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
         Self::new(db, puzzle, game)
     }
 
     pub fn new(db: Connection, puzzle: &str, game: &str) -> Result<Self, String> {
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
         db.execute(
             "CREATE TABLE IF NOT EXISTS notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL,

@@ -3,10 +3,9 @@ use egui::{Color32 as C, *};
 use icons::Icon;
 use scene::Scene;
 
-
 const SIDEBAR_COLLAPSED: f32 = 60.;
 const SIDEBAR_EXPANDED: f32 = 216.;
-const PANEL_WIDTH: f32 = 300.;
+pub(crate) const PANEL_WIDTH: f32 = 300.;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -25,7 +24,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    fn new(dark: bool) -> Self {
+    pub(crate) fn new(dark: bool) -> Self {
         if dark {
             Self {
                 bg: C::from_rgb(17, 19, 24),
@@ -60,19 +59,19 @@ impl Palette {
     }
 }
 
-fn with_alpha(c: C, a: u8) -> C {
+pub(crate) fn with_alpha(c: C, a: u8) -> C {
     C::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as u16 * a as u16) / 255) as u8)
 }
 
-fn fade(c: C, k: f32) -> C {
+pub(crate) fn fade(c: C, k: f32) -> C {
     with_alpha(c, (k.clamp(0., 1.) * 255.) as u8)
 }
 
-fn label(p: &Painter, at: Pos2, a: Align2, s: impl ToString, size: f32, c: C) {
+pub(crate) fn label(p: &Painter, at: Pos2, a: Align2, s: impl ToString, size: f32, c: C) {
     p.text(at, a, s, FontId::proportional(size), c);
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
@@ -98,7 +97,11 @@ fn fonts(ctx: &Context) {
 
 pub fn apply_theme(ctx: &Context, dark: bool) {
     let p = Palette::new(dark);
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.panel_fill = p.bg;
     v.window_fill = p.surface;
     v.extreme_bg_color = p.field;
@@ -149,7 +152,7 @@ pub fn apply_theme(ctx: &Context, dark: bool) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BtnKind {
+pub(crate) enum BtnKind {
     Primary,
     Secondary,
 }
@@ -213,7 +216,10 @@ fn paint_button(ui: &Ui, resp: &Response, r: Rect, btn: ButtonSpec, pal: &Palett
         p.rect_stroke(r, 4, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     }
     let font = FontId::proportional(13.5);
-    let text_w = p.layout_no_wrap(text.to_string(), font.clone(), fg).size().x;
+    let text_w = p
+        .layout_no_wrap(text.to_string(), font.clone(), fg)
+        .size()
+        .x;
     let icon_size = 15.;
     let gap = if icon.is_some() { 7. } else { 0. };
     let total = text_w + if icon.is_some() { icon_size + gap } else { 0. };
@@ -242,19 +248,21 @@ fn paint_button(ui: &Ui, resp: &Response, r: Rect, btn: ButtonSpec, pal: &Palett
     }
 }
 
-fn button_at(
-    ui: &mut Ui,
-    r: Rect,
-    id: Id,
-    btn: ButtonSpec,
-    pal: &Palette,
-) -> Response {
-    let resp = ui.interact(r, id, if btn.enabled { Sense::click() } else { Sense::hover() });
+fn button_at(ui: &mut Ui, r: Rect, id: Id, btn: ButtonSpec, pal: &Palette) -> Response {
+    let resp = ui.interact(
+        r,
+        id,
+        if btn.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     paint_button(ui, &resp, r, btn, pal);
     resp
 }
 
-fn custom_button(
+pub(crate) fn custom_button(
     ui: &mut Ui,
     size: Vec2,
     text: &str,
@@ -263,7 +271,14 @@ fn custom_button(
     enabled: bool,
     pal: &Palette,
 ) -> Response {
-    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     paint_button(
         ui,
         &resp,
@@ -279,7 +294,32 @@ fn custom_button(
     resp
 }
 
-fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Palette) -> bool {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_button_custom(
+    ui: &Ui,
+    resp: &Response,
+    r: Rect,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    enabled: bool,
+    pal: &Palette,
+) {
+    paint_button(
+        ui,
+        resp,
+        r,
+        ButtonSpec {
+            text,
+            icon,
+            kind,
+            enabled,
+        },
+        pal,
+    );
+}
+
+pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Palette) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(28., 28.), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
@@ -298,7 +338,7 @@ fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, pal: &Palette) -> bool {
     resp.on_hover_text(tip).clicked()
 }
 
-fn format_time(t: f64) -> String {
+pub(crate) fn format_time(t: f64) -> String {
     let t = t.max(0.);
     if t >= 60. {
         let m = (t / 60.).floor() as u64;
@@ -309,11 +349,11 @@ fn format_time(t: f64) -> String {
     }
 }
 
-fn t(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
+pub(crate) fn t(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
     if lang.zh() { zh } else { en }
 }
 
-fn pieces_text(lang: Lang, count: usize) -> String {
+pub(crate) fn pieces_text(lang: Lang, count: usize) -> String {
     if lang.zh() {
         format!("{count} 块")
     } else if count == 1 {
@@ -387,11 +427,11 @@ fn nav_item(ui: &mut Ui, p: &Painter, pal: &Palette, item: NavItem) -> Response 
 }
 
 impl Cubex {
-    fn palette(&self) -> Palette {
+    pub(crate) fn palette(&self) -> Palette {
         Palette::new(self.dark)
     }
 
-    fn lang(&self) -> Lang {
+    pub(crate) fn lang(&self) -> Lang {
         self.settings.appearance.lang
     }
 
@@ -407,7 +447,11 @@ impl Cubex {
         let r = Rect::from_min_size(bounds.min, vec2(w, bounds.height()));
         let raw = ui.painter();
         raw.rect_filled(r, 0, pal.surface);
-        raw.vline(r.right() - 0.5, bounds.y_range(), Stroke::new(1.0_f32, pal.line));
+        raw.vline(
+            r.right() - 0.5,
+            bounds.y_range(),
+            Stroke::new(1.0_f32, pal.line),
+        );
         let p = raw.with_clip_rect(r);
         let reveal = ((w - 134.) / 50.).clamp(0., 1.);
         let logo_alpha = ((w - 64.) / 22.).clamp(0., 1.);
@@ -433,7 +477,11 @@ impl Cubex {
             );
         }
         let toggle_r = Rect::from_min_size(pos2(r.right() - 42., header_cy - 15.), vec2(30., 30.));
-        let toggle = ui.interact(toggle_r, ui.make_persistent_id("sidebar_toggle"), Sense::click());
+        let toggle = ui.interact(
+            toggle_r,
+            ui.make_persistent_id("sidebar_toggle"),
+            Sense::click(),
+        );
         if toggle.hovered() {
             p.rect_filled(toggle_r, 4, pal.hover);
         }
@@ -512,7 +560,7 @@ impl Cubex {
         let settings_y = r.bottom() - 12. - item_h;
         let div_y = theme_y - 14.;
         p.hline(
-            r.left() + 14. ..= (r.right() - 14.).max(r.left() + 14.),
+            r.left() + 14. ..=(r.right() - 14.).max(r.left() + 14.),
             div_y,
             Stroke::new(1.0_f32, pal.line),
         );
@@ -586,11 +634,12 @@ impl Cubex {
             cut_lines: self.settings.appearance.cut_lines,
         };
 
-        let custom_palette = self
-            .session
-            .puzzle()
-            .palette()
-            .map(|colors| colors.into_iter().map(|[r, g, b]| C::from_rgb(r, g, b)).collect::<Vec<_>>());
+        let custom_palette = self.session.puzzle().palette().map(|colors| {
+            colors
+                .into_iter()
+                .map(|[r, g, b]| C::from_rgb(r, g, b))
+                .collect::<Vec<_>>()
+        });
         let palette = custom_palette.as_deref().unwrap_or(&scene::PALETTE);
         let parts = self.session.observe();
         let unit = scene::fit_unit(&parts, scale);
@@ -718,7 +767,9 @@ impl Cubex {
         if !self.settings.appearance.hide_axes {
             let at = pos2(r.right() - 46., r.top() + 44.);
             for (i, name) in ["R", "U", "F"].into_iter().enumerate() {
-                let v = self.cam.vector(self.session.puzzle().frame() * glam::DVec3::AXES[i]);
+                let v = self
+                    .cam
+                    .vector(self.session.puzzle().frame() * glam::DVec3::AXES[i]);
                 p.line_segment(
                     [at, at + v * 22.],
                     Stroke::new(1.4_f32, with_alpha(pal.muted, 170)),
@@ -739,14 +790,25 @@ impl Cubex {
         let pal = self.palette();
         let raw = ui.painter().clone();
         raw.rect_filled(panel, 0, pal.surface);
-        raw.vline(panel.left() + 0.5, panel.y_range(), Stroke::new(1.0_f32, pal.line));
+        raw.vline(
+            panel.left() + 0.5,
+            panel.y_range(),
+            Stroke::new(1.0_f32, pal.line),
+        );
         let pad = 20.;
         let x = panel.left() + pad;
         let w = (panel.width() - pad * 2.).max(0.);
         let y = panel.top() + 22.;
         let lang = self.lang();
 
-        label(&raw, pos2(x, y), Align2::LEFT_TOP, t(lang, "Time", "用时"), 12., pal.muted);
+        label(
+            &raw,
+            pos2(x, y),
+            Align2::LEFT_TOP,
+            t(lang, "Time", "用时"),
+            12.,
+            pal.muted,
+        );
         raw.text(
             pos2(x, y + 17.),
             Align2::LEFT_TOP,
@@ -755,7 +817,14 @@ impl Cubex {
             pal.ink,
         );
         let stat_y = y + 59.;
-        label(&raw, pos2(x, stat_y), Align2::LEFT_CENTER, t(lang, "Moves", "步数"), 13., pal.muted);
+        label(
+            &raw,
+            pos2(x, stat_y),
+            Align2::LEFT_CENTER,
+            t(lang, "Moves", "步数"),
+            13.,
+            pal.muted,
+        );
         raw.text(
             pos2(x + w, stat_y),
             Align2::RIGHT_CENTER,
@@ -891,8 +960,10 @@ impl Cubex {
                         ui.spacing_mut().item_spacing = vec2(0., 2.);
                         for &idx in &history {
                             let Some(spec) = specs.get(idx) else { continue };
-                            let (r, resp) = ui
-                                .allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 44.),
+                                Sense::click(),
+                            );
                             let painter = ui.painter();
                             let selected = idx == current;
                             if selected {
@@ -1003,8 +1074,12 @@ impl Cubex {
         match self.picker.sort {
             PickerSort::NameAsc => matches.sort_by(cmp_name),
             PickerSort::NameDesc => matches.sort_by(|a, b| cmp_name(b, a)),
-            PickerSort::PartsAsc => matches.sort_by(|a, b| cmp_parts(a, b).then_with(|| cmp_name(a, b))),
-            PickerSort::PartsDesc => matches.sort_by(|a, b| cmp_parts(b, a).then_with(|| cmp_name(a, b))),
+            PickerSort::PartsAsc => {
+                matches.sort_by(|a, b| cmp_parts(a, b).then_with(|| cmp_name(a, b)))
+            }
+            PickerSort::PartsDesc => {
+                matches.sort_by(|a, b| cmp_parts(b, a).then_with(|| cmp_name(a, b)))
+            }
         }
         let sort_label = match self.picker.sort {
             PickerSort::NameAsc => t(lang, "Sort: Name A–Z", "排序：名称 A–Z"),
@@ -1171,13 +1246,9 @@ impl Cubex {
                             if matches.is_empty() {
                                 ui.centered_and_justified(|ui| {
                                     ui.label(
-                                        RichText::new(t(
-                                            lang,
-                                            "No matching puzzles",
-                                            "未找到魔方",
-                                        ))
-                                        .size(13.)
-                                        .color(pal.muted),
+                                        RichText::new(t(lang, "No matching puzzles", "未找到魔方"))
+                                            .size(13.)
+                                            .color(pal.muted),
                                     );
                                 });
                                 return;
@@ -1202,11 +1273,7 @@ impl Cubex {
                                             painter.rect_filled(r, 4, pal.hover);
                                         }
                                         if highlighted {
-                                            painter.rect_filled(
-                                                r,
-                                                4,
-                                                with_alpha(pal.accent, 24),
-                                            );
+                                            painter.rect_filled(r, 4, with_alpha(pal.accent, 24));
                                             painter.rect_stroke(
                                                 r,
                                                 4,
@@ -1289,24 +1356,18 @@ impl Cubex {
                                 StrokeKind::Inside,
                             );
                             if let Some(idx) = current_highlight
-                                && self
-                                    .picker
-                                    .preview
-                                    .as_ref()
-                                    .is_none_or(|(i, _)| *i != idx)
+                                && self.picker.preview.as_ref().is_none_or(|(i, _)| *i != idx)
                             {
                                 let board = std::panic::catch_unwind(|| Board::load(idx)).ok();
                                 self.picker.preview = board.map(|board| (idx, board));
                             }
                             if let Some((idx, board)) = &self.picker.preview {
-                                let custom = board
-                                    .palette()
-                                    .map(|colors| {
-                                        colors
-                                            .into_iter()
-                                            .map(|[r, g, b]| C::from_rgb(r, g, b))
-                                            .collect::<Vec<_>>()
-                                    });
+                                let custom = board.palette().map(|colors| {
+                                    colors
+                                        .into_iter()
+                                        .map(|[r, g, b]| C::from_rgb(r, g, b))
+                                        .collect::<Vec<_>>()
+                                });
                                 let palette = custom.as_deref().unwrap_or(&scene::PALETTE);
                                 let center = r.center();
                                 let scale = r.width().min(r.height()) * 0.72 / 5.94;
@@ -1352,11 +1413,7 @@ impl Cubex {
                                     &ui.painter().with_clip_rect(r),
                                     r.center(),
                                     Align2::CENTER_CENTER,
-                                    t(
-                                        lang,
-                                        "Select a puzzle to preview",
-                                        "选择魔方以查看预览",
-                                    ),
+                                    t(lang, "Select a puzzle to preview", "选择魔方以查看预览"),
                                     12.5,
                                     pal.muted,
                                 );
@@ -1382,9 +1439,7 @@ impl Cubex {
                                     spec.category.label(zh),
                                     pieces_text(lang, spec.part_count)
                                 );
-                                ui.label(
-                                    RichText::new(info).size(12.).color(pal.muted),
-                                );
+                                ui.label(RichText::new(info).size(12.).color(pal.muted));
                                 let in_history = history.contains(&idx);
                                 if in_history {
                                     ui.label(
@@ -2467,9 +2522,7 @@ impl Cubex {
         if cancel_clicked {
             draft = None;
         }
-        if save_clicked
-            && let Some(d) = draft.as_mut()
-        {
+        if save_clicked && let Some(d) = draft.as_mut() {
             let base_url = d.base_url.trim().to_string();
             let model = d.model.trim().to_string();
             let api_key = d.api_key.trim().to_string();
@@ -2525,13 +2578,7 @@ fn field_label(ui: &mut Ui, text: &str, pal: &Palette) {
     ui.label(RichText::new(text).size(12.5).color(pal.muted));
 }
 
-fn token_flow(
-    ui: &mut Ui,
-    pal: &Palette,
-    lang: Lang,
-    moves: &[String],
-    highlight_last: bool,
-) {
+fn token_flow(ui: &mut Ui, pal: &Palette, lang: Lang, moves: &[String], highlight_last: bool) {
     if moves.is_empty() {
         ui.add_space(2.);
         ui.label(
@@ -2556,7 +2603,15 @@ fn token_flow(
                 .x;
             let (r, _) = ui.allocate_exact_size(vec2((text_w + 16.).max(30.), 26.), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(r, 3, if last { with_alpha(pal.accent, 28) } else { pal.field });
+            p.rect_filled(
+                r,
+                3,
+                if last {
+                    with_alpha(pal.accent, 28)
+                } else {
+                    pal.field
+                },
+            );
             p.rect_stroke(
                 r,
                 3,
@@ -2580,6 +2635,8 @@ impl eframe::App for Cubex {
         let now = ctx.input(|i| i.time);
         let dt = ctx.input(|i| i.stable_dt).clamp(0., 0.05);
         self.sync_mcp(ctx);
+        let dt_for_agent = ctx.input(|i| i.stable_dt).clamp(0., 0.05);
+        self.agent.poll(dt_for_agent, ctx);
         let target = if self.sidebar_open { 1. } else { 0. };
         if (self.sidebar_t - target).abs() > 0.0005 {
             let k = 1. - (-dt * 8.).exp();
@@ -2638,23 +2695,17 @@ impl eframe::App for Cubex {
                 let bounds = ui.max_rect();
                 self.sidebar(ui, bounds);
                 let side_w = self.sidebar_width();
-                let content = Rect::from_min_max(
-                    pos2(bounds.left() + side_w, bounds.top()),
-                    bounds.max,
-                );
+                let content =
+                    Rect::from_min_max(pos2(bounds.left() + side_w, bounds.top()), bounds.max);
                 match self.page {
                     Page::Simulator => self.simulator(ui, content, now),
-                    Page::Agent => self.placeholder_page(
-                        ui,
-                        content,
-                        t(self.lang(), "Agent Mode", "Agent 模式"),
-                    ),
+                    Page::Agent => self.agent_page(ui, content, now),
                     Page::Race => self.placeholder_page(
                         ui,
                         content,
                         t(self.lang(), "Multi-Agent Race", "多 Agent 竞速"),
                     ),
-                                                Page::Settings => self.settings_page(ui, content),
+                    Page::Settings => self.settings_page(ui, content),
                 }
             });
 

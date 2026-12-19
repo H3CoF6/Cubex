@@ -326,11 +326,9 @@ impl Assembly {
                 .iter()
                 .flatten()
                 .all(|a| a.abs() < EPS || (a - std::f64::consts::TAU).abs() < EPS)
-            && self
-                .winding
-                .iter()
-                .flatten()
-                .all(|a| (a - (a / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs() < EPS)
+            && self.winding.iter().flatten().all(|a| {
+                (a - (a / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs() < EPS
+            })
     }
 
     /// Inspect a move without changing any pose. The earliest contact is

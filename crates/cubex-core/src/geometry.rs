@@ -334,13 +334,7 @@ fn clip_face(face: &Face, point: V, pn: V) -> Vec<Face> {
     result
 }
 
-fn add_caps(
-    faces: &mut Vec<Face>,
-    point: V,
-    pn: V,
-    sticker: Option<usize>,
-    mask: u64,
-) {
+fn add_caps(faces: &mut Vec<Face>, point: V, pn: V, sticker: Option<usize>, mask: u64) {
     if faces.is_empty() {
         return;
     }
@@ -805,12 +799,7 @@ impl Solid {
         let convex = vs
             .iter()
             .zip(vs.iter().cycle().skip(1))
-            .all(|(&a, &b)| {
-                face.normal
-                    .cross((b - a).normalize())
-                    .dot(point - a)
-                    >= -1e-9
-            });
+            .all(|(&a, &b)| face.normal.cross((b - a).normalize()).dot(point - a) >= -1e-9);
         if convex {
             return true;
         }
@@ -872,7 +861,11 @@ impl Solid {
         {
             return false;
         }
-        let vertices: Vec<V> = self.0.iter().flat_map(|f| f.vertices.iter().copied()).collect();
+        let vertices: Vec<V> = self
+            .0
+            .iter()
+            .flat_map(|f| f.vertices.iter().copied())
+            .collect();
         for face in &self.0 {
             let Some(origin) = face.vertices.first().copied() else {
                 continue;
@@ -897,14 +890,9 @@ impl Solid {
                 if d(point).abs() > DELTA {
                     return false;
                 }
-                return self
-                    .0
-                    .iter()
-                    .any(|f| Self::polygon_contains(f, point));
+                return self.0.iter().any(|f| Self::polygon_contains(f, point));
             }
-            if has_in
-                && d(point) > DELTA
-            {
+            if has_in && d(point) > DELTA {
                 return false;
             }
         }
@@ -939,10 +927,14 @@ mod tests {
     #[test]
     fn general_cut_preserves_hidden_edges() {
         let vertices = [
-            V::new(-1., -1., -1.), V::new(1., -1., -1.),
-            V::new(1., 1., -1.), V::new(-1., 1., -1.),
-            V::new(-1., -1., 1.), V::new(1., -1., 1.),
-            V::new(1., 1., 1.), V::new(-1., 1., 1.),
+            V::new(-1., -1., -1.),
+            V::new(1., -1., -1.),
+            V::new(1., 1., -1.),
+            V::new(-1., 1., -1.),
+            V::new(-1., -1., 1.),
+            V::new(1., -1., 1.),
+            V::new(1., 1., 1.),
+            V::new(-1., 1., 1.),
         ];
         let polygons = vec![
             (vec![4, 5, 6, 7], Some(0), vec![1, 2]),
@@ -957,8 +949,20 @@ mod tests {
         let pieces = solid.split(V::ZERO, V::Z);
         assert_eq!(pieces.len(), 2);
         assert!(
-            pieces.iter().any(|p| p.0.iter().any(|f| f.sticker == Some(0) && !f.hidden_edges.is_empty())),
-            "hidden edges lost: {:?}", pieces.iter().map(|p| p.0.iter().filter(|f| f.sticker == Some(0)).map(|f| f.hidden_edges.clone()).collect::<Vec<_>>()).collect::<Vec<_>>()
+            pieces.iter().any(|p| p
+                .0
+                .iter()
+                .any(|f| f.sticker == Some(0) && !f.hidden_edges.is_empty())),
+            "hidden edges lost: {:?}",
+            pieces
+                .iter()
+                .map(|p| p
+                    .0
+                    .iter()
+                    .filter(|f| f.sticker == Some(0))
+                    .map(|f| f.hidden_edges.clone())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>()
         );
     }
 
