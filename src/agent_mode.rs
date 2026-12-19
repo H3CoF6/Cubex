@@ -122,30 +122,6 @@ fn new_run_dir(id: u64, puzzle_id: &str) -> PathBuf {
         .join(format!("{}-{}-{}", timestamp(), id, clean))
 }
 
-fn make_scramble(reference: &Board) -> Result<(Vec<String>, Board), String> {
-    let mut options = reference.scramble_options();
-    if options.is_empty() {
-        return Err("该魔方没有可用的打乱动作".into());
-    }
-    let mut rng = fastrand::Rng::new();
-    let mut session = Session::new(reference.clone());
-    let mut count = 0;
-    for _ in 0..3 {
-        rng.shuffle(&mut options);
-        for name in &options {
-            if session.try_scramble_step(name) {
-                count += 1;
-                break;
-            }
-        }
-    }
-    if count == 0 {
-        return Err("无法打乱该魔方".into());
-    }
-    let moves = session.events().iter().map(|e| e.action.clone()).collect();
-    Ok((moves, session.puzzle().clone()))
-}
-
 fn restore_board(record: &AgentRecord) -> Option<Board> {
     let reference = std::panic::catch_unwind(|| Board::load(record.puzzle)).ok()?;
     let mut board = reference;
@@ -348,6 +324,7 @@ struct HistoryRow {
 }
 
 enum AgentEvent {
+    Scrambled(Box<Board>, Vec<String>),
     Log(AgentLog),
     ThinkingDelta(String),
     Usage {
@@ -401,6 +378,8 @@ pub struct AgentInstance {
     rx: Option<Receiver<AgentEvent>>,
     drag: Option<AgentDrag>,
     preview: Option<(Path, f64)>,
+    animation: Option<Animation>,
+    run_start: usize,
     blocked_move: Option<(String, Block)>,
     draft: String,
     logs_dirty: bool,
@@ -409,10 +388,67 @@ pub struct AgentInstance {
 }
 
 impl AgentInstance {
+    fn can_restart(&self) -> bool {
+        !self.status.is_working()
+            && (!self.solved || (self.setup_moves.is_empty() && self.moves.is_empty()))
+    }
+
+    fn start(&mut self, key: String, scramble_ratio: f32, run_dir: PathBuf) {
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut setup_moves = self.setup_moves.clone();
+        setup_moves.extend_from_slice(&self.moves);
+        self.activity = if setup_moves.is_empty() { "scrambling" } else { "thinking" }.into();
+        self.run_start = self.moves.len();
+        self.status = AgentStatus::Running;
+        self.drag = None;
+        self.preview = None;
+        self.blocked_move = None;
+        self.thinking_open = false;
+        self.started = Some(Instant::now());
+        self.cancel = Some(cancel.clone());
+        self.tx = Some(msg_tx);
+        self.rx = Some(ev_rx);
+        spawn_worker(WorkerInit {
+            scramble_ratio,
+            puzzle_index: self.puzzle,
+            puzzle_id: self.puzzle_id.clone(),
+            initial_board: self.board.clone(),
+            setup_moves,
+            key,
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            id: self.id,
+            created_unix: now_unix(),
+            run_dir,
+            tx: ev_tx,
+            rx: msg_rx,
+            cancel,
+        });
+    }
+
     fn set_board(&mut self, board: Board) {
         self.surfaces = board.observe();
         self.board = board;
         self.just_changed = true;
+    }
+
+    // The history already contains the committed move. Keep drawing the old
+    // surfaces until its rotation completes, then consume the next worker event.
+    fn animate(&mut self, now: f64) -> bool {
+        let Some(anim) = &self.animation else {
+            return false;
+        };
+        let elapsed = now - anim.started;
+        if elapsed >= anim.duration + anim.rebound {
+            self.animation = None;
+            self.preview = None;
+            self.surfaces = self.board.observe();
+            return false;
+        }
+        self.preview = Some((anim.turn.clone(), anim.angle(elapsed)));
+        true
     }
 
     fn elapsed(&self) -> f64 {
@@ -538,6 +574,7 @@ impl AgentInstance {
 }
 
 struct WorkerInit {
+    scramble_ratio: f32,
     puzzle_index: usize,
     puzzle_id: String,
     initial_board: Board,
@@ -576,6 +613,7 @@ fn forward_stream_events(
 
 fn spawn_worker(init: WorkerInit) {
     let WorkerInit {
+        scramble_ratio,
         puzzle_index,
         puzzle_id,
         initial_board,
@@ -596,22 +634,47 @@ fn spawn_worker(init: WorkerInit) {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("instance-{id}"));
-        let _ = save_json(
-            &run_dir.join("host.json"),
-            &json!({
-                "id": id,
-                "puzzle": puzzle_id,
-                "setup": setup_moves,
-                "model": model,
-                "created_unix": created_unix,
-                "calls": CALL_LIMIT,
-                "actions": ACTION_LIMIT,
-                "tokens": TOKEN_LIMIT,
-                "per_call": PER_CALL_LIMIT,
-            }),
-        );
-        let notes_path = agent_home().join("notes.db");
         let result = (|| -> Result<Value, String> {
+            let (initial_board, setup_moves) = if setup_moves.is_empty() {
+                let turns = Scramble::turns(&initial_board, scramble_ratio);
+                let mut generator = Scrambler::new(&initial_board);
+                let mut rng = fastrand::Rng::new();
+                let mut session = Session::new(initial_board);
+                for _ in 0..turns {
+                    if cancel.load(Ordering::Relaxed) {
+                        let done = json!({"status": "stopped"});
+                        let _ = tx.send(AgentEvent::Done(done.clone()));
+                        return Ok(done);
+                    }
+                    if !generator.step(&mut session, &mut rng) {
+                        break;
+                    }
+                }
+                if session.events().is_empty() || session.is_solved() {
+                    return Err("无法打乱该魔方".into());
+                }
+                let moves: Vec<_> = session.events().iter().map(|e| e.action.clone()).collect();
+                let board = session.puzzle().clone();
+                let _ = tx.send(AgentEvent::Scrambled(Box::new(board.clone()), moves.clone()));
+                (board, moves)
+            } else {
+                (initial_board, setup_moves)
+            };
+            let _ = save_json(
+                &run_dir.join("host.json"),
+                &json!({
+                    "id": id,
+                    "puzzle": puzzle_id,
+                    "setup": setup_moves,
+                    "model": model,
+                    "created_unix": created_unix,
+                    "calls": CALL_LIMIT,
+                    "actions": ACTION_LIMIT,
+                    "tokens": TOKEN_LIMIT,
+                    "per_call": PER_CALL_LIMIT,
+                }),
+            );
+            let notes_path = agent_home().join("notes.db");
             let reference = std::panic::catch_unwind(|| Board::load(puzzle_index))
                 .map_err(|_| "魔方加载失败".to_owned())?;
             let table = Table::from_boards(reference, initial_board, 512)?;
@@ -792,6 +855,10 @@ impl AgentMode {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        Self::from_store(store)
+    }
+
+    fn from_store(store: AgentStore) -> Self {
         let mut instances = Vec::new();
         for mut record in store.instances {
             if record.status.is_working() {
@@ -837,6 +904,8 @@ impl AgentMode {
                 rx: None,
                 drag: None,
                 preview: None,
+                animation: None,
+                run_start: 0,
                 blocked_move: None,
                 draft: String::new(),
                 logs_dirty: false,
@@ -887,7 +956,7 @@ impl AgentMode {
     fn any_running(&self) -> bool {
         self.instances
             .iter()
-            .any(|inst| inst.status == AgentStatus::Running)
+            .any(|inst| inst.status.is_working())
     }
 
     fn persist_if_dirty(&mut self) {
@@ -939,30 +1008,33 @@ impl AgentMode {
     /// Drain worker events and advance view animations.
     pub fn poll(&mut self, dt: f32, ctx: &Context) {
         let mut repaint = false;
+        let now = ctx.input(|i| i.time);
         for index in 0..self.instances.len() {
-            let mut events = Vec::new();
             let mut disconnected = false;
-            if let Some(rx) = &self.instances[index].rx {
-                loop {
-                    match rx.try_recv() {
-                        Ok(event) => {
-                            events.push(event);
-                            if events.len() >= 256 {
-                                repaint = true;
-                                break;
-                            }
-                        }
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            disconnected = true;
+            let inst = &mut self.instances[index];
+            if inst.animate(now) {
+                ctx.request_repaint();
+                continue;
+            }
+            for _ in 0..256 {
+                let Some(rx) = &self.instances[index].rx else {
+                    break;
+                };
+                match rx.try_recv() {
+                    Ok(event) => {
+                        self.apply_event(index, event, now);
+                        repaint = true;
+                        if self.instances[index].animation.is_some() {
+                            ctx.request_repaint();
                             break;
                         }
                     }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
-            }
-            for event in events {
-                self.apply_event(index, event);
-                repaint = true;
             }
             let inst = &mut self.instances[index];
             if disconnected && inst.status.is_working() {
@@ -1005,11 +1077,19 @@ impl AgentMode {
         }
     }
 
-    fn apply_event(&mut self, index: usize, event: AgentEvent) {
+    fn apply_event(&mut self, index: usize, event: AgentEvent, now: f64) {
         let Some(inst) = self.instances.get_mut(index) else {
             return;
         };
         match event {
+            AgentEvent::Scrambled(board, moves) => {
+                inst.setup_moves = moves;
+                inst.solved = board.is_solved();
+                inst.set_board(*board);
+                inst.logs.push(AgentLog::info("start", inst.setup_moves.len().to_string()));
+                inst.logs_dirty = true;
+                self.dirty = true;
+            }
             AgentEvent::Log(log) => {
                 inst.logs.push(log);
                 inst.logs_dirty = true;
@@ -1053,9 +1133,21 @@ impl AgentMode {
                 blocked,
                 solved,
             } => {
-                if moves != inst.moves {
-                    inst.set_board(*board);
-                    inst.moves = moves;
+                let previous = &inst.moves[inst.run_start..];
+                if moves != previous {
+                    if inst.status == AgentStatus::Running
+                        && moves.len() == previous.len() + 1
+                        && moves.starts_with(previous)
+                        && let Ok(path) = inst.board.plan(&moves[previous.len()])
+                    {
+                        inst.animation = Some(Animation::new(path, 0., now, true, 1.));
+                        inst.board = *board;
+                        inst.animate(now);
+                    } else {
+                        inst.set_board(*board);
+                    }
+                    inst.moves.truncate(inst.run_start);
+                    inst.moves.extend(moves);
                     self.dirty = true;
                 }
                 inst.actions = actions;
@@ -1278,6 +1370,7 @@ fn status_color(status: AgentStatus, pal: &Palette, now: f32) -> C {
 
 fn activity_text(lang: Lang, activity: &str) -> &'static str {
     match activity {
+        "scrambling" => ui::t(lang, "Scrambling", "打乱中"),
         "thinking" => ui::t(lang, "Thinking", "思考中"),
         "acting" => ui::t(lang, "Turning", "转动中"),
         "stopping" => ui::t(lang, "Stopping", "正在结束"),
@@ -1393,41 +1486,15 @@ impl Cubex {
             base_url
         };
         let spec = &cubes()[puzzle_index];
-        let reference = std::panic::catch_unwind(|| Board::load(puzzle_index))
+        let initial_board = std::panic::catch_unwind(|| Board::load(puzzle_index))
             .map_err(|_| ui::t(self.lang(), "Failed to load puzzle", "魔方加载失败").to_owned())?;
-        let (setup_moves, initial_board) = make_scramble(&reference).map_err(|_| {
-            ui::t(
-                self.lang(),
-                "This puzzle cannot be scrambled",
-                "该魔方无法打乱",
-            )
-            .to_owned()
-        })?;
         let id = self.agent.next_id;
         self.agent.next_id += 1;
         let run_dir = new_run_dir(id, &spec.id);
         fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
         let created_unix = now_unix();
         let surfaces = initial_board.observe();
-        let (ev_tx, ev_rx) = mpsc::channel();
-        let (msg_tx, msg_rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        spawn_worker(WorkerInit {
-            puzzle_index,
-            puzzle_id: spec.id.clone(),
-            initial_board: initial_board.clone(),
-            setup_moves: setup_moves.clone(),
-            key,
-            base_url: base_url.clone(),
-            model: model.clone(),
-            id,
-            created_unix,
-            run_dir: run_dir.clone(),
-            tx: ev_tx,
-            rx: msg_rx,
-            cancel: cancel.clone(),
-        });
-        let inst = AgentInstance {
+        let mut inst = AgentInstance {
             id,
             puzzle: puzzle_index,
             puzzle_id: spec.id.clone(),
@@ -1435,39 +1502,81 @@ impl Cubex {
             base_url,
             reasoning: cfg.reasoning.clone(),
             created_unix,
-            setup_moves,
+            setup_moves: Vec::new(),
             moves: Vec::new(),
             solved: initial_board.is_solved(),
             surfaces,
             board: initial_board,
             camera: Camera::default(),
-            status: AgentStatus::Running,
-            activity: "thinking".into(),
-            logs: vec![AgentLog::info("start", String::new())],
-            run_dir,
+            status: AgentStatus::Stopped,
+            activity: String::new(),
+            logs: Vec::new(),
+            run_dir: run_dir.clone(),
             elapsed_base: 0.,
-            started: Some(Instant::now()),
+            started: None,
             calls: 0,
             actions: 0,
             applied: 0,
             blocked: 0,
             prompt_tokens: 0,
             completion_tokens: 0,
-            cancel: Some(cancel),
-            tx: Some(msg_tx),
-            rx: Some(ev_rx),
+            cancel: None,
+            tx: None,
+            rx: None,
             drag: None,
             preview: None,
+            animation: None,
+            run_start: 0,
             blocked_move: None,
             draft: String::new(),
             logs_dirty: true,
             thinking_open: false,
             just_changed: false,
         };
+        inst.start(key, self.settings.appearance.scramble_ratio, run_dir);
         self.agent.instances.push(inst);
         self.agent.open_tab(id);
         self.agent.mark_dirty();
         Ok(())
+    }
+
+    fn restart_agent(&mut self, index: usize) {
+        let lang = self.lang();
+        let inst = &mut self.agent.instances[index];
+        if !inst.can_restart() {
+            return;
+        }
+        let config = self.settings.ai_configs.iter().find(|cfg| {
+            let url = cfg.base_url.trim();
+            let url = if url.is_empty() { cubex::agent::DEFAULT_BASE_URL } else { url };
+            cfg.model.trim() == inst.model && url == inst.base_url && !cfg.api_key.trim().is_empty()
+        });
+        let restart = || -> Result<_, String> {
+            let cfg = config.ok_or_else(|| ui::t(
+                lang, "Check the model and API key in Settings", "请在设置中检查模型和 API Key"
+            ).to_owned())?;
+            let run_dir = inst.run_dir.join(format!("restart-{}-{:08x}", now_unix(), fastrand::u32(..)));
+            fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+            Ok((cfg.api_key.trim().to_owned(), run_dir))
+        };
+        match restart() {
+            Ok((key, run_dir)) => {
+                inst.logs.push(AgentLog::info("restart", ui::t(
+                    lang, "Restarted with a fresh budget", "已重新启动，预算已重置"
+                ).into()));
+                inst.calls = 0;
+                inst.actions = 0;
+                inst.applied = 0;
+                inst.blocked = 0;
+                inst.prompt_tokens = 0;
+                inst.completion_tokens = 0;
+                inst.elapsed_base = 0.;
+                inst.start(key, self.settings.appearance.scramble_ratio, run_dir);
+            }
+            Err(message) => inst.logs.push(AgentLog::error(message)),
+        }
+        inst.logs_dirty = true;
+        self.agent.mark_dirty();
     }
 
     fn agent_send_message(&mut self, index: usize, text: String) {
@@ -1994,7 +2103,7 @@ impl Cubex {
                         ui.ctx().set_cursor_icon(CursorIcon::Grab);
                     }
                 }
-                if !ptr.any_down() && inst.drag.take().is_some() {
+                if !ptr.any_down() && inst.drag.take().is_some() && inst.status.can_turn() {
                     inst.release_drag();
                     dirty = true;
                 }
@@ -2442,7 +2551,7 @@ impl Cubex {
         let view = self.agent.view;
         let selected_index = self.agent.selected_index();
         let mut new_clicked = false;
-        let mut stop_clicked = false;
+        let mut toggle_clicked = false;
         let mut history_clicked = false;
         let mut view_clicked = false;
         let mut send_text: Option<(usize, String)> = None;
@@ -2668,9 +2777,10 @@ impl Cubex {
                 },
             );
             y += 48.;
-            let stop_enabled = view == AgentView::Tabs
-                && selected_index
-                    .is_some_and(|i| self.agent.instances[i].status == AgentStatus::Running);
+            let selected = selected_index.map(|i| &self.agent.instances[i]);
+            let restart = selected.is_some_and(AgentInstance::can_restart);
+            let enabled = view == AgentView::Tabs
+                && (restart || selected.is_some_and(|inst| inst.status == AgentStatus::Running));
             ui.allocate_new_ui(
                 UiBuilder::new().max_rect(Rect::from_min_max(
                     pos2(inner.left(), y),
@@ -2680,7 +2790,7 @@ impl Cubex {
                     ui.set_width(w);
                     let (r, resp) = ui.allocate_exact_size(
                         vec2(w, 38.),
-                        if stop_enabled {
+                        if enabled {
                             Sense::click()
                         } else {
                             Sense::hover()
@@ -2690,14 +2800,18 @@ impl Cubex {
                         ui,
                         &resp,
                         r,
-                        ui::t(lang, "Stop instance", "结束实例"),
-                        Some(Icon::Stop),
+                        if restart {
+                            ui::t(lang, "Restart instance", "重新启动")
+                        } else {
+                            ui::t(lang, "Stop instance", "结束实例")
+                        },
+                        Some(if restart { Icon::Reset } else { Icon::Stop }),
                         BtnKind::Secondary,
-                        stop_enabled,
+                        enabled,
                         pal,
                     );
                     if resp.clicked() {
-                        stop_clicked = true;
+                        toggle_clicked = true;
                     }
                 },
             );
@@ -2860,9 +2974,13 @@ impl Cubex {
         if new_clicked {
             self.open_new_agent_dialog();
         }
-        if stop_clicked && let Some(index) = self.agent.selected_index() {
-            let id = self.agent.instances[index].id;
-            self.agent.stop_instance(id);
+        if toggle_clicked && let Some(index) = self.agent.selected_index() {
+            let inst = &self.agent.instances[index];
+            if inst.can_restart() {
+                self.restart_agent(index);
+            } else {
+                self.agent.stop_instance(inst.id);
+            }
         }
         if history_clicked {
             self.agent.history_open = true;
@@ -2907,8 +3025,8 @@ impl Cubex {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0., 6.);
                     ui.add_space(6.);
-                    for log in logs {
-                        render_log_entry(ui, log, pal, lang);
+                    for (i, log) in logs.iter().enumerate() {
+                        render_log_entry(ui, log, pal, lang, (self.agent.instances[index].id, i));
                     }
                     ui.add_space(6.);
                 });
@@ -3933,7 +4051,7 @@ fn eui_button_paint(p: &Painter, r: Rect, bg: C, border: C, pal: &Palette) {
     let _ = pal;
 }
 
-fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang) {
+fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang, key: (u64, usize)) {
     match log.kind.as_str() {
         "user" => {
             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
@@ -3982,12 +4100,18 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang) {
                             .size(10.5)
                             .color(pal.faint),
                     );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(log.text.clone()).size(11.5).color(pal.muted),
-                        )
-                        .wrap(),
-                    );
+                    ScrollArea::vertical()
+                        .id_salt(("agent_thinking", key))
+                        .max_height(88.)
+                        .min_scrolled_height(0.)
+                        .auto_shrink([false, true])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(RichText::new(&log.text).size(11.5).color(pal.muted))
+                                    .wrap(),
+                            );
+                        });
                 });
         }
         "tool" => {
@@ -4056,11 +4180,13 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang) {
         }
         "start" => {
             ui.label(
-                RichText::new(ui::t(
-                    lang,
-                    "Instance started — scrambling and running.",
-                    "实例已开始运行 — 已打乱魔方。",
-                ))
+                RichText::new(if log.text.is_empty() {
+                    ui::t(lang, "Instance started", "实例已开始运行").to_owned()
+                } else if lang.zh() {
+                    format!("已打乱 {} 步", log.text)
+                } else {
+                    format!("Scrambled in {} moves", log.text)
+                })
                 .size(11.)
                 .color(pal.muted),
             );
@@ -4074,5 +4200,50 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang) {
 impl AgentMode {
     fn instance_ref(&self, id: u64) -> Option<&AgentInstance> {
         self.instances.iter().find(|inst| inst.id == id)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restarted_turns_keep_history_and_land_on_the_worker_board() {
+        let mut mode = AgentMode::from_store(serde_json::from_value(json!({
+            "instances": [{"id": 1, "puzzle": 0, "setup_moves": ["F"], "moves": ["R"]}]
+        })).unwrap());
+        let inst = &mut mode.instances[0];
+        assert!(inst.can_restart());
+        inst.run_start = inst.moves.len();
+        inst.status = AgentStatus::Running;
+        let current = inst.board.clone();
+        let first = current.attempt(&"R'".to_owned()).unwrap();
+        let last = first.attempt(&"F'".to_owned()).unwrap();
+        let event = |board: Board, moves: &[&str]| AgentEvent::Board {
+            solved: board.is_solved(),
+            board: Box::new(board),
+            moves: moves.iter().map(|s| s.to_string()).collect(),
+            actions: moves.len() as i64,
+            applied: moves.len() as i64,
+            blocked: 0,
+        };
+        mode.apply_event(0, event(current, &[]), 0.);
+        assert_eq!(mode.instances[0].moves, ["R"]);
+        mode.apply_event(0, event(first, &["R'"]), 0.);
+        let inst = &mut mode.instances[0];
+        let duration = inst.animation.as_ref().unwrap().duration;
+        assert!(inst.animate(duration / 2.));
+        assert!((inst.preview.as_ref().unwrap().1.to_degrees().abs() - 45.).abs() < 1e-6);
+        assert!(!inst.animate(duration));
+        mode.apply_event(0, event(last, &["R'", "F'"]), 1.);
+        let inst = &mut mode.instances[0];
+        assert!(inst.animation.is_some());
+        assert!(!inst.animate(2.));
+        assert!(inst.preview.is_none() && inst.board.is_solved());
+        assert_eq!(inst.moves, ["R", "R'", "F'"]);
+        for (actual, expected) in inst.surfaces.iter().zip(Board::load(0).observe()) {
+            assert_eq!(actual.solid, expected.solid);
+        }
     }
 }

@@ -161,6 +161,31 @@ pub struct Animation {
 }
 
 impl Animation {
+    fn new(turn: Path, from: f64, now: f64, commit: bool, speed: f64) -> Self {
+        let peak = if commit { turn.limit() } else { 0. };
+        let target = if commit && turn.contact.is_some() {
+            turn.stop.as_ref().map_or(0., |s| s.1)
+        } else {
+            peak
+        };
+        let duration = |delta: f64| {
+            if delta.abs() < 1e-8 {
+                0.
+            } else {
+                speed * (0.07 + 0.055 * delta.abs()).min(0.28)
+            }
+        };
+        Self {
+            peak,
+            target,
+            turn,
+            from,
+            started: now,
+            duration: duration(peak - from),
+            rebound: duration(target - peak),
+        }
+    }
+
     fn angle(&self, elapsed: f64) -> f64 {
         let (from, to, time, duration) = if elapsed < self.duration {
             (self.from, self.peak, elapsed, self.duration)
@@ -566,9 +591,13 @@ fn scramble_path(state: Board, turns: usize, rng: &mut fastrand::Rng) -> (Board,
 }
 
 impl Scramble {
-    fn start(board: Board, ratio: f32) -> Self {
+    fn turns(board: &Board, ratio: f32) -> usize {
         let ratio = ratio.clamp(0.05, 4.) as f64;
-        let turns = ((board.part_count() as f64 * ratio).floor() as usize).max(20) * 3;
+        ((board.part_count() as f64 * ratio).floor() as usize).max(20) * 3
+    }
+
+    fn start(board: Board, ratio: f32) -> Self {
+        let turns = Self::turns(&board, ratio);
         let frame_count = turns.min(120);
         // Bound queued snapshots. Resetting drops the receiver and stops the producer.
         let (tx, frames) = std::sync::mpsc::sync_channel(4);
@@ -695,30 +724,9 @@ impl Cubex {
     }
 
     fn start_animation(&mut self, turn: Path, from: f64, now: f64, commit: bool) {
-        let peak = if commit { turn.limit() } else { 0. };
-        let target = if commit && turn.contact.is_some() {
-            turn.stop.as_ref().map_or(0., |s| s.1)
-        } else {
-            peak
-        };
         let speed = if self.queue.is_empty() { 1. } else { 0.5 };
-        let duration = |delta: f64| {
-            if delta.abs() < 1e-8 {
-                0.
-            } else {
-                speed * (0.07 + 0.055 * delta.abs()).min(0.28)
-            }
-        };
         self.preview = Some((turn.clone(), from));
-        self.animation = Some(Animation {
-            peak,
-            target,
-            turn,
-            from,
-            started: now,
-            duration: duration(peak - from),
-            rebound: duration(target - peak),
-        });
+        self.animation = Some(Animation::new(turn, from, now, commit, speed));
     }
 
     fn drag_turn(&mut self, hit: Hit, delta: Vec2, scale: f32, half: bool) {
