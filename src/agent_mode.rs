@@ -2,7 +2,7 @@
 //! global overview, per-instance chat and persistent history.
 use super::*;
 use crate::ui::{self, BtnKind, Palette};
-use cubex::agent::{LiveEvent, LiveHooks, Notebook, Player, complete_at, run_live};
+use cubex::agent::{LiveEvent, LiveHooks, Notebook, Player, StreamEvent, complete_stream_at, run_live};
 use cubex::board::Surface;
 use cubex::observation::Table;
 use egui::{Color32 as C, *};
@@ -61,6 +61,16 @@ fn timestamp() -> String {
         year += 1;
     }
     format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+fn format_tokens(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.)
+    } else if n >= 10_000 {
+        format!("{:.1}k", n as f64 / 1000.)
+    } else {
+        n.to_string()
+    }
 }
 
 fn format_datetime(unix: u64) -> String {
@@ -333,11 +343,17 @@ struct HistoryRow {
     status: AgentStatus,
     steps: i64,
     elapsed: f64,
+    tokens: i64,
     solved: bool,
 }
 
 enum AgentEvent {
     Log(AgentLog),
+    ThinkingDelta(String),
+    Usage {
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    },
     Board {
         board: Box<Board>,
         moves: Vec<String>,
@@ -388,6 +404,7 @@ pub struct AgentInstance {
     blocked_move: Option<(String, Block)>,
     draft: String,
     logs_dirty: bool,
+    thinking_open: bool,
     pub just_changed: bool,
 }
 
@@ -406,6 +423,10 @@ impl AgentInstance {
 
     fn steps(&self) -> i64 {
         self.moves.len() as i64
+    }
+
+    fn total_tokens(&self) -> i64 {
+        self.prompt_tokens.saturating_add(self.completion_tokens)
     }
 
     fn drag_turn(&mut self, hit: Hit, delta: Vec2, scale: f32, half: bool) {
@@ -532,6 +553,27 @@ struct WorkerInit {
     cancel: Arc<AtomicBool>,
 }
 
+fn forward_stream_events(
+    rx: &Receiver<StreamEvent>,
+    on_stream: &mut dyn FnMut(StreamEvent),
+) {
+    let mut reasoning = String::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            StreamEvent::Reasoning(text) => reasoning.push_str(&text),
+            other => {
+                if !reasoning.is_empty() {
+                    on_stream(StreamEvent::Reasoning(std::mem::take(&mut reasoning)));
+                }
+                on_stream(other);
+            }
+        }
+    }
+    if !reasoning.is_empty() {
+        on_stream(StreamEvent::Reasoning(reasoning));
+    }
+}
+
 fn spawn_worker(init: WorkerInit) {
     let WorkerInit {
         puzzle_index,
@@ -604,7 +646,14 @@ fn spawn_worker(init: WorkerInit) {
                         solved,
                     },
                     LiveEvent::Say(text) => AgentEvent::Log(AgentLog::say(text)),
-                    LiveEvent::Thinking(text) => AgentEvent::Log(AgentLog::thinking(text)),
+                    LiveEvent::Thinking(text) => AgentEvent::ThinkingDelta(text),
+                    LiveEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    } => AgentEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    },
                     LiveEvent::ToolCall { action, receipt } => {
                         AgentEvent::Log(AgentLog::tool(action, receipt))
                     }
@@ -617,22 +666,33 @@ fn spawn_worker(init: WorkerInit) {
             let ask_cancel = cancel.clone();
             let ask_key = key.clone();
             let ask_base = base_url.clone();
-            let mut ask = move |request: &Value| -> Result<Value, String> {
+            let mut ask = move |request: &Value,
+                                on_stream: &mut dyn FnMut(StreamEvent)|
+                  -> Result<Value, String> {
                 let (answer_tx, answer_rx) = mpsc::channel();
+                let (stream_tx, stream_rx) = mpsc::channel::<StreamEvent>();
                 let req = request.clone();
                 let req_key = ask_key.clone();
                 let req_base = ask_base.clone();
                 std::thread::spawn(move || {
-                    let _ = answer_tx.send(complete_at(&req, &req_key, &req_base));
+                    let result = complete_stream_at(&req, &req_key, &req_base, |event| {
+                        let _ = stream_tx.send(event);
+                    });
+                    let _ = answer_tx.send(result);
                 });
                 loop {
                     if ask_cancel.load(Ordering::Relaxed) {
                         return Err("stopped".into());
                     }
+                    forward_stream_events(&stream_rx, on_stream);
                     match answer_rx.recv_timeout(Duration::from_millis(80)) {
-                        Ok(result) => return result,
+                        Ok(result) => {
+                            forward_stream_events(&stream_rx, on_stream);
+                            return result;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            forward_stream_events(&stream_rx, on_stream);
                             return Err("请求线程意外退出".into());
                         }
                     }
@@ -780,6 +840,7 @@ impl AgentMode {
                 blocked_move: None,
                 draft: String::new(),
                 logs_dirty: false,
+                thinking_open: false,
                 just_changed: false,
             });
         }
@@ -952,7 +1013,37 @@ impl AgentMode {
             AgentEvent::Log(log) => {
                 inst.logs.push(log);
                 inst.logs_dirty = true;
+                inst.thinking_open = false;
                 self.dirty = true;
+            }
+            AgentEvent::ThinkingDelta(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                let append = inst.thinking_open
+                    && matches!(inst.logs.last(), Some(log) if log.kind == "thinking");
+                if append {
+                    if let Some(log) = inst.logs.last_mut() {
+                        log.text.push_str(&text);
+                    }
+                } else {
+                    inst.logs.push(AgentLog::thinking(text));
+                    inst.thinking_open = true;
+                }
+                inst.logs_dirty = true;
+                self.dirty = true;
+            }
+            AgentEvent::Usage {
+                prompt_tokens,
+                completion_tokens,
+            } => {
+                if inst.prompt_tokens != prompt_tokens
+                    || inst.completion_tokens != completion_tokens
+                {
+                    inst.prompt_tokens = prompt_tokens;
+                    inst.completion_tokens = completion_tokens;
+                    self.dirty = true;
+                }
             }
             AgentEvent::Board {
                 board,
@@ -973,6 +1064,7 @@ impl AgentMode {
                 inst.solved = solved;
             }
             AgentEvent::Status { state, detail } => {
+                inst.thinking_open = false;
                 if state == "running" && inst.status == AgentStatus::Running {
                     inst.activity = detail;
                 }
@@ -980,12 +1072,14 @@ impl AgentMode {
             AgentEvent::Error(text) => {
                 inst.logs.push(AgentLog::error(text));
                 inst.logs_dirty = true;
+                inst.thinking_open = false;
                 self.dirty = true;
             }
             AgentEvent::Done(result) => {
                 let status = inst.status.resulting_status(&result);
                 inst.status = status;
                 inst.activity.clear();
+                inst.thinking_open = false;
                 inst.elapsed_base = inst
                     .started
                     .take()
@@ -1367,6 +1461,7 @@ impl Cubex {
             blocked_move: None,
             draft: String::new(),
             logs_dirty: true,
+            thinking_open: false,
             just_changed: false,
         };
         self.agent.instances.push(inst);
@@ -2219,7 +2314,7 @@ impl Cubex {
                 ),
                 StrokeKind::Inside,
             );
-            let info_h = 52.;
+            let info_h = 68.;
             let cube_rect =
                 Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - info_h));
             let scale = cube_rect.width().min(cube_rect.height()) * 0.78 / 5.94;
@@ -2288,6 +2383,27 @@ impl Cubex {
                 stats,
                 FontId::proportional(11.),
                 pal.muted,
+            );
+            let token_stats = format!(
+                "{} {} · {} {} · {} {}",
+                ui::t(lang, "Tokens", "Token"),
+                format_tokens(inst.total_tokens()),
+                ui::t(lang, "Input", "输入"),
+                format_tokens(inst.prompt_tokens),
+                ui::t(lang, "Output", "输出"),
+                format_tokens(inst.completion_tokens),
+            );
+            let token_clip = Rect::from_min_max(
+                pos2(rect.left() + pad_x, bar_top + 44.),
+                pos2(rect.right() - pad_x, bar_top + 64.),
+            );
+            ui::label(
+                &p.with_clip_rect(token_clip),
+                pos2(rect.left() + pad_x, bar_top + 54.),
+                Align2::LEFT_CENTER,
+                token_stats,
+                10.,
+                pal.faint,
             );
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2398,22 +2514,32 @@ impl Cubex {
             );
             y += 30.;
 
-            // Time and steps.
-            let (elapsed, steps) = if view == AgentView::Overview {
-                let total_steps: i64 = self.agent.instances.iter().map(|i| i.steps()).sum();
-                let max_elapsed = self
-                    .agent
-                    .instances
-                    .iter()
-                    .map(|i| i.elapsed())
-                    .fold(0., f64::max);
-                (max_elapsed, total_steps)
-            } else if let Some(index) = selected_index {
-                let inst = &self.agent.instances[index];
-                (inst.elapsed(), inst.steps())
-            } else {
-                (0., 0)
-            };
+            // Time, steps and tokens.
+            let (elapsed, steps, prompt_tokens, completion_tokens) =
+                if view == AgentView::Overview {
+                    let total_steps: i64 = self.agent.instances.iter().map(|i| i.steps()).sum();
+                    let max_elapsed = self
+                        .agent
+                        .instances
+                        .iter()
+                        .map(|i| i.elapsed())
+                        .fold(0., f64::max);
+                    let prompt_tokens =
+                        self.agent.instances.iter().map(|i| i.prompt_tokens).sum();
+                    let completion_tokens =
+                        self.agent.instances.iter().map(|i| i.completion_tokens).sum();
+                    (max_elapsed, total_steps, prompt_tokens, completion_tokens)
+                } else if let Some(index) = selected_index {
+                    let inst = &self.agent.instances[index];
+                    (
+                        inst.elapsed(),
+                        inst.steps(),
+                        inst.prompt_tokens,
+                        inst.completion_tokens,
+                    )
+                } else {
+                    (0., 0, 0, 0)
+                };
             ui::label(
                 &raw,
                 pos2(inner.left(), y),
@@ -2445,9 +2571,35 @@ impl Cubex {
                 FontId::monospace(22.),
                 pal.ink,
             );
-            if view != AgentView::Overview
-                && let Some(index) = selected_index
-            {
+            let token_line = if lang_zh {
+                format!(
+                    "输入 {} · 输出 {} · 合计 {}",
+                    prompt_tokens,
+                    completion_tokens,
+                    prompt_tokens.saturating_add(completion_tokens)
+                )
+            } else {
+                format!(
+                    "Input {} · Output {} · Total {}",
+                    prompt_tokens,
+                    completion_tokens,
+                    prompt_tokens.saturating_add(completion_tokens)
+                )
+            };
+            if view == AgentView::Overview {
+                let token_clip = Rect::from_min_max(
+                    pos2(inner.left(), stat_y + 40.),
+                    pos2(inner.right(), stat_y + 58.),
+                );
+                ui::label(
+                    &raw.with_clip_rect(token_clip),
+                    pos2(inner.left(), stat_y + 40.),
+                    Align2::LEFT_TOP,
+                    token_line,
+                    10.5,
+                    pal.faint,
+                );
+            } else if let Some(index) = selected_index {
                 let inst = &self.agent.instances[index];
                 let meta = if lang_zh {
                     format!(
@@ -2472,8 +2624,20 @@ impl Cubex {
                     10.5,
                     pal.faint,
                 );
+                let token_clip = Rect::from_min_max(
+                    pos2(inner.left(), stat_y + 55.),
+                    pos2(inner.right(), stat_y + 73.),
+                );
+                ui::label(
+                    &raw.with_clip_rect(token_clip),
+                    pos2(inner.left(), stat_y + 55.),
+                    Align2::LEFT_TOP,
+                    token_line,
+                    10.5,
+                    pal.faint,
+                );
             }
-            y += 104.;
+            y += 120.;
             raw.hline(
                 inner.left()..=inner.right(),
                 y,
@@ -3567,6 +3731,7 @@ impl Cubex {
                         status: inst.status,
                         steps: inst.steps(),
                         elapsed: inst.elapsed(),
+                        tokens: inst.total_tokens(),
                         solved: inst.solved,
                     });
                 }
@@ -3584,6 +3749,7 @@ impl Cubex {
                                 status,
                                 steps,
                                 elapsed,
+                                tokens,
                                 solved,
                                 ..
                             } = &items[row];
@@ -3629,12 +3795,14 @@ impl Cubex {
                                 status.label(lang)
                             };
                             let line3 = format!(
-                                "{} · {} {} · {} {}",
+                                "{} · {} {} · {} {} · {} {}",
                                 status_name,
                                 ui::t(lang, "Steps", "步数"),
                                 steps,
                                 ui::t(lang, "Time", "用时"),
-                                ui::format_time(*elapsed)
+                                ui::format_time(*elapsed),
+                                ui::t(lang, "Tokens", "Token"),
+                                format_tokens(*tokens)
                             );
                             let clip3 = Rect::from_min_max(
                                 pos2(r.left() + 30., r.top() + 49.),

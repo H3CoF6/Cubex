@@ -15,7 +15,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -249,19 +249,147 @@ pub fn complete(request: &Value, key: &str) -> Result<Value, String> {
     complete_at(request, key, DEFAULT_BASE_URL)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// Incremental reasoning/thinking text.
+    Reasoning(String),
+    /// Incremental assistant content text.
+    Content(String),
+    /// Token usage reported by the completion chunk.
+    Usage {
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    },
+}
+
+#[derive(Default)]
+struct StreamAssembly {
+    content: String,
+    reasoning: String,
+    finish_reason: Option<Value>,
+    usage: Option<Value>,
+    role: String,
+}
+
+fn apply_stream_chunk(
+    data: &str,
+    key: &str,
+    state: &mut StreamAssembly,
+    on_event: &mut dyn FnMut(StreamEvent),
+) -> Result<bool, String> {
+    if data.trim() == "[DONE]" {
+        return Ok(true);
+    }
+    let redacted = data.replace(key, "[redacted]");
+    let value: Value =
+        serde_json::from_str(&redacted).map_err(|e| format!("invalid stream chunk: {e}"))?;
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        return Err(format!("stream error: {message}"));
+    }
+    if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
+        if let (Some(prompt), Some(completion)) = (
+            usage.get("prompt_tokens").and_then(Value::as_i64),
+            usage.get("completion_tokens").and_then(Value::as_i64),
+        ) {
+            on_event(StreamEvent::Usage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+            });
+        }
+        state.usage = Some(usage.clone());
+    }
+    if let Some(choice) = value.pointer("/choices/0") {
+        let delta = choice
+            .get("delta")
+            .or_else(|| choice.get("message"));
+        if let Some(role) = delta
+            .and_then(|delta| delta.get("role"))
+            .and_then(Value::as_str)
+            .filter(|role| !role.is_empty())
+        {
+            state.role = role.to_owned();
+        }
+        if let Some(finish) = choice.get("finish_reason").filter(|value| !value.is_null()) {
+            if finish.is_string() {
+                state.finish_reason = Some(finish.clone());
+            } else {
+                return Err("finish_reason must be a string".into());
+            }
+        }
+        if let Some(delta) = delta {
+            if let Some(text) = delta
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    delta
+                        .get("reasoning")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                })
+            {
+                state.reasoning.push_str(text);
+                on_event(StreamEvent::Reasoning(text.to_owned()));
+            }
+            if let Some(text) = delta
+                .get("content")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+            {
+                state.content.push_str(text);
+                on_event(StreamEvent::Content(text.to_owned()));
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub fn complete_at(request: &Value, key: &str, base_url: &str) -> Result<Value, String> {
+    complete_stream_at(request, key, base_url, |_| {})
+}
+
+pub fn complete_stream_at<F>(
+    request: &Value,
+    key: &str,
+    base_url: &str,
+    mut on_event: F,
+) -> Result<Value, String>
+where
+    F: FnMut(StreamEvent),
+{
     let endpoint = api_endpoint(base_url);
+    let mut payload = request.clone();
+    {
+        let object = payload
+            .as_object_mut()
+            .ok_or_else(|| "request must be a JSON object".to_owned())?;
+        object.insert("stream".into(), Value::Bool(true));
+        match object.get_mut("stream_options") {
+            Some(Value::Object(options)) => {
+                options.insert("include_usage".into(), Value::Bool(true));
+            }
+            _ => {
+                object.insert("stream_options".into(), json!({"include_usage": true}));
+            }
+        }
+    }
+    let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(240)))
         .http_status_as_error(false)
         .build();
     let agent: ureq::Agent = config.into();
-    let body = serde_json::to_string(request).map_err(|e| e.to_string())?;
     let send = |url: &str| {
         agent
             .post(url)
             .header("Authorization", format!("Bearer {key}"))
             .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
             .send(body.as_str())
     };
     let mut response = match send(&endpoint) {
@@ -283,19 +411,78 @@ pub fn complete_at(request: &Value, key: &str, base_url: &str) -> Result<Value, 
         }
     };
     let status = response.status().as_u16();
-    let raw = response
-        .body_mut()
-        .with_config()
-        .limit(256 * 1024 * 1024)
-        .lossy_utf8(true)
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    let raw = raw.replace(key, "[redacted]");
-    if status != 200 {
-        let preview = raw.chars().take(500).collect::<String>();
-        return Err(format!("HTTP {status} {preview}"));
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_stream = content_type.contains("text/event-stream");
+    if status != 200 || !is_stream {
+        let raw = response
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .lossy_utf8(true)
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        let raw = raw.replace(key, "[redacted]");
+        if status != 200 {
+            let preview = raw.chars().take(500).collect::<String>();
+            return Err(format!("HTTP {status} {preview}"));
+        }
+        return serde_json::from_str(&raw).map_err(|e| e.to_string());
     }
-    serde_json::from_str(&raw).map_err(|e| e.to_string())
+    let mut reader = BufReader::new(
+        response
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .reader(),
+    );
+    let mut state = StreamAssembly::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        let line = text.trim_end_matches(['\r', '\n']);
+        let Some(rest) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = rest.strip_prefix(' ').unwrap_or(rest);
+        if data.trim().is_empty() {
+            continue;
+        }
+        if apply_stream_chunk(data, key, &mut state, &mut on_event)? {
+            break;
+        }
+    }
+    let mut message = Map::new();
+    message.insert(
+        "role".into(),
+        Value::String(if state.role.is_empty() {
+            "assistant".to_owned()
+        } else {
+            state.role
+        }),
+    );
+    message.insert("content".into(), Value::String(state.content));
+    if !state.reasoning.is_empty() {
+        message.insert("reasoning_content".into(), Value::String(state.reasoning));
+    }
+    Ok(json!({
+        "choices": [{
+            "message": Value::Object(message),
+            "finish_reason": state.finish_reason.unwrap_or(Value::Null),
+        }],
+        "usage": state.usage.unwrap_or(Value::Null),
+    }))
 }
 
 /// Events sent from the live headless loop to a desktop view.
@@ -310,7 +497,13 @@ pub enum LiveEvent {
         solved: bool,
     },
     Say(String),
+    /// Incremental reasoning text. Consecutive events append to one block.
     Thinking(String),
+    /// Cumulative token usage for this instance so far.
+    Usage {
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    },
     ToolCall {
         action: Value,
         receipt: Value,
@@ -323,12 +516,15 @@ pub enum LiveEvent {
     Done(Value),
 }
 
+pub type LiveAsk<'a> =
+    dyn FnMut(&Value, &mut dyn FnMut(StreamEvent)) -> Result<Value, String> + 'a;
+
 /// Hooks used by the desktop to drive one live session.
 pub struct LiveHooks<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
     pub messages: &'a mut dyn FnMut() -> Vec<String>,
     pub emit: &'a mut dyn FnMut(LiveEvent),
-    pub ask: &'a mut dyn FnMut(&Value) -> Result<Value, String>,
+    pub ask: &'a mut LiveAsk<'a>,
 }
 
 pub struct Player {
@@ -516,6 +712,8 @@ impl Player {
             "model": self.model,
             "thinking": {"type": "enabled"},
             "max_tokens": max_tokens,
+            "stream": true,
+            "stream_options": {"include_usage": true},
             "messages": [
                 {"role": "system", "content": self.system},
                 {"role": "user", "content": [
@@ -758,13 +956,17 @@ pub fn run_live(
         return Err("initial position is already solved".into());
     }
     emit_board(player, hooks.emit);
+    let cancelled = hooks.cancelled;
+    let messages = &mut *hooks.messages;
+    let emit = &mut *hooks.emit;
+    let ask = &mut *hooks.ask;
     let mut stopped = false;
     for i in 1..=calls {
-        if (hooks.cancelled)() {
+        if cancelled() {
             status = "stopped".into();
             break;
         }
-        for message in (hooks.messages)() {
+        for message in messages() {
             player.queue_message(message);
         }
         let remaining = actions - player.actions;
@@ -791,29 +993,55 @@ pub fn run_live(
         let start = Instant::now();
         let mut events: Vec<Value> = Vec::new();
         let mut failed = false;
-        (hooks.emit)(LiveEvent::Status {
+        emit(LiveEvent::Status {
             state: "running".into(),
             detail: "thinking".into(),
         });
-        match (hooks.ask)(&request) {
+        let mut saw_reasoning = false;
+        let mut streamed_usage = None;
+        let response = {
+            let mut on_stream = |event: StreamEvent| match event {
+                StreamEvent::Reasoning(delta) => {
+                    if !delta.is_empty() {
+                        saw_reasoning = true;
+                        emit(LiveEvent::Thinking(delta));
+                    }
+                }
+                StreamEvent::Usage {
+                    prompt_tokens: prompt,
+                    completion_tokens: completion,
+                } => {
+                    let total = (prompt_tokens + prompt, completion_tokens + completion);
+                    streamed_usage = Some(total);
+                    emit(LiveEvent::Usage {
+                        prompt_tokens: total.0,
+                        completion_tokens: total.1,
+                    });
+                }
+                StreamEvent::Content(_) => {}
+            };
+            ask(&request, &mut on_stream)
+        };
+        match response {
             Err(error) => {
-                if (hooks.cancelled)() {
+                if cancelled() {
                     status = "stopped".into();
                     stopped = true;
                     events.push(json!({"error": "stopped"}));
                 } else {
                     status = "error".into();
                     events.push(json!({"error": error.clone()}));
-                    (hooks.emit)(LiveEvent::Error(error));
+                    emit(LiveEvent::Error(error));
                     failed = true;
                 }
             }
             Ok(response) => {
                 save(&folder.join("response.json"), &response)?;
-                if let Some(thinking) = reasoning_text(&response) {
-                    (hooks.emit)(LiveEvent::Thinking(thinking));
+                if !saw_reasoning && let Some(thinking) = reasoning_text(&response) {
+                    emit(LiveEvent::Thinking(thinking));
                 }
                 let raw = message_text(&response).unwrap_or_default();
+                let mut call_usage = None;
                 let parsed = (|| -> Result<Parsed, String> {
                     let usage = response
                         .get("usage")
@@ -829,6 +1057,7 @@ pub fn run_live(
                         .ok_or_else(|| "missing completion_tokens".to_owned())?;
                     prompt_tokens += prompt;
                     completion_tokens += completion;
+                    call_usage = Some((prompt, completion));
                     let choice = response
                         .get("choices")
                         .and_then(Value::as_array)
@@ -836,14 +1065,22 @@ pub fn run_live(
                         .ok_or_else(|| "missing choice".to_owned())?;
                     parse_choice(choice, remaining)
                 })();
+                if call_usage.is_some()
+                    && streamed_usage != Some((prompt_tokens, completion_tokens))
+                {
+                    emit(LiveEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    });
+                }
                 match parsed {
                     Err(error) => {
                         if !raw.trim().is_empty() {
-                            (hooks.emit)(LiveEvent::Say(raw));
+                            emit(LiveEvent::Say(raw));
                         }
                         status = "error".into();
                         events.push(json!({"error": error.clone()}));
-                        (hooks.emit)(LiveEvent::Error(error));
+                        emit(LiveEvent::Error(error));
                         failed = true;
                     }
                     Ok(parsed) => {
@@ -851,7 +1088,7 @@ pub fn run_live(
                         match parsed {
                             Parsed::Retry(error) => {
                                 if !raw.trim().is_empty() {
-                                    (hooks.emit)(LiveEvent::Say(raw));
+                                    emit(LiveEvent::Say(raw));
                                 }
                                 player
                                     .feedback
@@ -861,27 +1098,27 @@ pub fn run_live(
                             Parsed::Batch(memo, batch) => {
                                 player.memo = memo;
                                 if !player.memo.trim().is_empty() {
-                                    (hooks.emit)(LiveEvent::Say(player.memo.clone()));
+                                    emit(LiveEvent::Say(player.memo.clone()));
                                 }
-                                (hooks.emit)(LiveEvent::Status {
+                                emit(LiveEvent::Status {
                                     state: "running".into(),
                                     detail: "acting".into(),
                                 });
                                 for action in batch {
-                                    if (hooks.cancelled)() {
+                                    if cancelled() {
                                         status = "stopped".into();
                                         stopped = true;
                                         break;
                                     }
                                     let event = player.execute(&action);
-                                    (hooks.emit)(LiveEvent::ToolCall {
+                                    emit(LiveEvent::ToolCall {
                                         action: Value::Object(action.clone()),
                                         receipt: event
                                             .get("receipt")
                                             .cloned()
                                             .unwrap_or(Value::Null),
                                     });
-                                    emit_board(player, hooks.emit);
+                                    emit_board(player, emit);
                                     events.push(event.clone());
                                     save(
                                         &folder.join("events.json"),
@@ -939,6 +1176,6 @@ pub fn run_live(
         "image": player.image,
     });
     save(&directory.join("result.json"), &result)?;
-    (hooks.emit)(LiveEvent::Done(result.clone()));
+    emit(LiveEvent::Done(result.clone()));
     Ok(result)
 }

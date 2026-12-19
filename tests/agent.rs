@@ -1,5 +1,5 @@
 use base64::Engine as _;
-use cubex::agent::{Notebook, Player, parse, run, scramble};
+use cubex::agent::{LiveEvent, LiveHooks, Notebook, Player, StreamEvent, parse, run, run_live, scramble};
 use cubex::observation::Table;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -334,6 +334,8 @@ fn completion_uses_deepseek_shape_and_redacts_key() {
                 .contains("authorization: bearer secret")
         );
         assert!(text.contains("\"thinking\":{\"type\":\"enabled\"}"));
+        assert!(text.contains("\"stream\":true"));
+        assert!(text.contains("\"include_usage\":true"));
         let body = r#"{"choices":[{"message":{"content":"secret"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
         write!(
             stream,
@@ -353,6 +355,181 @@ fn completion_uses_deepseek_shape_and_redacts_key() {
         cubex::agent::complete_at(&request, "secret", &format!("http://{address}")).unwrap();
     server.join().unwrap();
     assert_eq!(response["choices"][0]["message"]["content"], "[redacted]");
+}
+
+#[test]
+fn completion_streams_deltas_and_usage_incrementally() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (first_seen_tx, first_seen_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let read = stream.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read]);
+            if header_end.is_none()
+                && let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n")
+            {
+                header_end = Some(position + 4);
+                let headers = String::from_utf8_lossy(&data[..position]);
+                for line in headers.lines() {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && data.len() >= end + content_length
+            {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&data);
+        assert!(text.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert!(text.contains("\"stream\":true"));
+        assert!(text.contains("\"include_usage\":true"));
+        let first = b": heartbeat\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first \"},\"finish_reason\":null}],\"usage\":null}\n\n";
+        let rest = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"{\\\"actions\\\":[]}\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
+        let mut packet = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            first.len() + rest.len()
+        )
+        .into_bytes();
+        packet.extend_from_slice(first);
+        stream.write_all(&packet).unwrap();
+        stream.flush().unwrap();
+        // If the client buffers the whole response before parsing, this blocks.
+        first_seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        stream.write_all(rest).unwrap();
+    });
+    let request = json!({
+        "model": "deepseek-flash",
+        "thinking": {"type": "enabled"},
+        "max_tokens": 10,
+        "messages": [],
+    });
+    let mut events = Vec::new();
+    let response = cubex::agent::complete_stream_at(
+        &request,
+        "secret",
+        &format!("http://{address}/v1"),
+        |event| {
+            if matches!(&event, StreamEvent::Reasoning(text) if text == "first ") {
+                let _ = first_seen_tx.send(());
+            }
+            events.push(event);
+        },
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        response["choices"][0]["message"]["content"],
+        "{\"actions\":[]}"
+    );
+    assert_eq!(
+        response["choices"][0]["message"]["reasoning_content"],
+        "first [redacted]"
+    );
+    assert_eq!(response["choices"][0]["finish_reason"], "stop");
+    assert_eq!(response["usage"]["prompt_tokens"], 12);
+    assert_eq!(response["usage"]["completion_tokens"], 5);
+    assert_eq!(
+        events,
+        vec![
+            StreamEvent::Reasoning("first ".into()),
+            StreamEvent::Reasoning("[redacted]".into()),
+            StreamEvent::Content("{\"actions\":[]}".into()),
+            StreamEvent::Usage {
+                prompt_tokens: 12,
+                completion_tokens: 5,
+            },
+        ]
+    );
+}
+
+#[test]
+fn live_run_emits_thinking_deltas_and_cumulative_usage() {
+    let temp = TempDir::new();
+    let notes = Notebook::new(
+        Connection::open(temp.path().join("test.db")).unwrap(),
+        "3x3",
+        "first",
+    )
+    .unwrap();
+    let table = Table::new("3x3", 512, &["R".to_owned()]).unwrap();
+    let mut player = Player::new(table, notes, "3x3", temp.path().to_path_buf()).unwrap();
+    let content = json!({
+        "actions": [{"op": "twist", "axis": "A", "region": 1, "degrees": -90}]
+    })
+    .to_string();
+    let answer_content = content.clone();
+    let mut messages = || Vec::new();
+    let cancelled = || false;
+    let mut events = Vec::new();
+    let mut ask = move |_request: &Value,
+                        on_stream: &mut dyn FnMut(StreamEvent)|
+          -> Result<Value, String> {
+        on_stream(StreamEvent::Reasoning("think ".into()));
+        on_stream(StreamEvent::Reasoning("more".into()));
+        on_stream(StreamEvent::Content(answer_content.clone()));
+        on_stream(StreamEvent::Usage {
+            prompt_tokens: 20,
+            completion_tokens: 10,
+        });
+        Ok(json!({
+            "choices": [{
+                "message": {"content": answer_content},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+        }))
+    };
+    let mut emit = |event: LiveEvent| events.push(event);
+    let mut hooks = LiveHooks {
+        cancelled: &cancelled,
+        messages: &mut messages,
+        emit: &mut emit,
+        ask: &mut ask,
+    };
+    let result = run_live(&mut player, &mut hooks, 1, 1, 100, 100).unwrap();
+    assert_eq!(result["calls"], 1);
+    assert_eq!(result["applied"], 1);
+    assert_eq!(result["usage"]["prompt_tokens"], 20);
+    assert_eq!(result["usage"]["completion_tokens"], 10);
+    let thinking: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            LiveEvent::Thinking(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking, vec!["think ", "more"]);
+    let usages: Vec<(i64, i64)> = events
+        .iter()
+        .filter_map(|event| match event {
+            LiveEvent::Usage {
+                prompt_tokens,
+                completion_tokens,
+            } => Some((*prompt_tokens, *completion_tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usages, vec![(20, 10)]);
 }
 
 #[test]
