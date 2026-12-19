@@ -99,10 +99,10 @@ fn color_rgb(color: &str) -> [u8; 3] {
 
 fn polygon(points: &[Value]) -> Option<Vec<[f64; 2]>> {
     let mut out = Vec::new();
-    for pair in points.chunks_exact(2) {
-        out.push([pair[0].as_f64()?, pair[1].as_f64()?]);
+    for [x, y] in points.as_chunks::<2>().0 {
+        out.push([x.as_f64()?, y.as_f64()?]);
     }
-    (out.len() >= 3 && points.len() % 2 == 0).then_some(out)
+    (out.len() >= 3 && points.len().is_multiple_of(2)).then_some(out)
 }
 
 fn template_cells(template: &str, origin: [f64; 2], count: usize) -> Vec<[f64; 2]> {
@@ -528,14 +528,13 @@ impl Twistylab {
                 .get(name)
                 .is_some_and(|slots| slots.contains(&index))
         };
-        if half {
-            if let Some(name) = self
+        if half
+            && let Some(name) = self
                 .moves
                 .iter()
                 .find(|name| affects(name) && wanted_sign(name) && name.contains('2'))
-            {
-                return Some(name.clone());
-            }
+        {
+            return Some(name.clone());
         }
         self.moves
             .iter()
