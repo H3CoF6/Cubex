@@ -4147,16 +4147,11 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang, key:
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width((ui.available_width() - 2.).max(80.));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6., 4.);
-                        icons::draw(
-                            ui.painter(),
-                            Icon::Bot,
-                            ui.cursor().left_center() + vec2(6., 0.),
-                            12.,
-                            pal.muted,
-                        );
-                        ui.add_space(14.);
+                    ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+                        ui.spacing_mut().item_spacing = vec2(6., 0.);
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                        icons::draw(ui.painter(), Icon::Bot, icon_rect.center(), 12., pal.muted);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(summary).size(11.5).monospace().color(pal.ink),
