@@ -18,13 +18,13 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 - 斜转魔方（Skewb）、金字塔魔方（Pyraminx）、五魔方（Megaminx）、变形金字塔（Mastermorphix）、轴魔方（Axis Cube）、镜面魔方（Mirror Cube）和鬼魔方（Ghost Cube）使用对应的 pCubes 定义与调色板。五魔方有 12 色，镜面与鬼魔方为单色并按六个有向平面判定复原；鬼魔方的随层转轴会在转动后带着选层和方向标一起转。
 - 曲线直升机（Curvy Copter）和直升机魔方（Helicopter Cube）支持摇移停位。普通拖动执行标准转动，按住空格拖动会走到下一个合法停位，例如曲线直升机 70.53° 的摇移角；打乱和逆向回放同样覆盖这些停位。
 
-界面内嵌基于思源黑体的中文字体子集 CubexCN，覆盖 GB2312 与源码、资源中的全部用字，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。更新界面或中文数据后运行 `python3 tools/build_font.py` 重建字体即可。
+界面内嵌完整的思源黑体 CN Regular，使用 [SIL OFL 1.1](assets/OFL.txt) 许可。运行 `python3 tools/build_font.py` 可从本机原版 OTF 更新字库。
 
 ## Agent 自主复原与调试
 
 在项目根目录运行 `cargo run -q --bin cubex-agent -- --length 3 --seed 42`。Agent 直接在进程内调用 Rust 的观察表，不启动 Python 或 `observe` 子进程。读取环境变量 `DEEPSEEK_API_KEY` 或在终端隐藏输入。模型是官方 DeepSeek Flash，默认开启思考（强度 high）；可用 `--reasoning off` 关闭思考，或用 `--reasoning low|medium|high|max` 调整思考强度。每次运行会产生 API 费用。三阶默认随机打乱三步，相邻步不同轴。指定种子可以重现初始局面，也能用 `--setup F U R2` 指定宿主动作。其他魔方需指定初始动作，例如 `--puzzle puppet --setup u`。
 
-每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。模型没有文件、网页、求解器或回放接口。桌面端和命令行默认不限制调用次数、动作数和输出 token，一直运行到复原、出错或手动停止，模型服务自身的限制仍然适用。命令行可用 `--tokens N` 限制整局输出，用 `--per-call N` 限制单次输出，均包括思考，输入另计。截断的回复不会执行。
+每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。模型没有文件、网页、求解器或回放接口。桌面端和命令行默认不限制调用次数、动作数和输出 token，一直运行到复原、出错或手动停止，模型服务自身的限制仍然适用。命令行可用 `--tokens N` 限制整局输出，用 `--per-call N` 限制单次输出，均包括思考，输入另计。截断的回复不会执行。 客户端严格校验 UTF-8。若解码后的 memo 含替换字符 U+FFFD，保留上轮提醒，跳过整批动作并请求重试。
 
 目录 `.local/agent` 可通过 `--home` 更换。不同实验组可以用不同目录隔离记忆。SQLite 笔记库 `notes.db` 按全局、魔方种类和单局隔离。模型可以使用 `note_create`、`note_update`、`note_read`、`note_delete` 和 `note_list`。标题与摘要由模型写，默认显示最近 16 篇目录，最多两篇可置顶显示正文。普通正文按需读取，读取结果在下一轮可见。
 

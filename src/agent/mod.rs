@@ -80,6 +80,9 @@ pub fn parse(content: &str) -> Result<(String, Vec<Map<String, Value>>), String>
     }
     let memo = match object.get("memo") {
         None => String::new(),
+        Some(Value::String(memo)) if memo.contains(char::REPLACEMENT_CHARACTER) => {
+            return Err("memo contains U+FFFD replacement characters, resend intact text".into());
+        }
         Some(Value::String(memo)) if memo.chars().count() <= 200 => memo.clone(),
         Some(_) => return Err("memo must be at most 200 characters".into()),
     };
@@ -456,7 +459,7 @@ where
             .body_mut()
             .with_config()
             .limit(256 * 1024 * 1024)
-            .lossy_utf8(true)
+            .lossy_utf8(status != 200)
             .read_to_string()
             .map_err(|e| e.to_string())?;
         let raw = raw.replace(key, "[redacted]");
@@ -474,17 +477,16 @@ where
             .reader(),
     );
     let mut state = StreamAssembly::default();
-    let mut line = Vec::new();
+    let mut line = String::new();
     loop {
         line.clear();
         let read = reader
-            .read_until(b'\n', &mut line)
-            .map_err(|e| e.to_string())?;
+            .read_line(&mut line)
+            .map_err(|e| format!("reading UTF-8 event stream: {e}"))?;
         if read == 0 {
             break;
         }
-        let text = String::from_utf8_lossy(&line);
-        let line = text.trim_end_matches(['\r', '\n']);
+        let line = line.trim_end_matches(['\r', '\n']);
         let Some(rest) = line.strip_prefix("data:") else {
             continue;
         };

@@ -60,6 +60,17 @@ fn reply(content: &str, finish: &str) -> Value {
 }
 
 #[test]
+fn damaged_memo_rejects_the_entire_batch() {
+    for memo in ["���试", r"\ufffd"] {
+        let reply = json!({"memo":"正常","actions":[{"op":"twist","axis":"D","region":1,"steps":1}]});
+        let content = reply.to_string().replace("正常", memo);
+        assert!(parse(&content).unwrap_err().contains("U+FFFD"));
+    }
+    let valid = r#"{"memo":"角塊已復原，檢查下一層","actions":[{"op":"look"}]}"#;
+    assert_eq!(parse(valid).unwrap().0, "角塊已復原，檢查下一層");
+}
+
+#[test]
 fn scopes_and_bookmarks_survive_reopening() {
     let temp = TempDir::new();
     let path = temp.path().join("test.db");
@@ -400,18 +411,22 @@ fn completion_streams_deltas_and_usage_incrementally() {
         assert!(text.contains("\"stream\":true"));
         assert!(text.contains("\"include_usage\":true"));
         let first = b": heartbeat\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first \"},\"finish_reason\":null}],\"usage\":null}\n\n";
-        let rest = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"{\\\"actions\\\":[]}\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
+        let rest = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"層secret\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"{\\\"actions\\\":[]}\"},\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
+        // Split the first Chinese character across writes before the callback.
+        let split = rest.find('層').unwrap() + 1;
+        let rest = rest.as_bytes();
         let mut packet = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             first.len() + rest.len()
         )
         .into_bytes();
         packet.extend_from_slice(first);
+        packet.extend_from_slice(&rest[..split]);
         stream.write_all(&packet).unwrap();
         stream.flush().unwrap();
         // If the client buffers the whole response before parsing, this blocks.
         first_seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        stream.write_all(rest).unwrap();
+        stream.write_all(&rest[split..]).unwrap();
     });
     let request = json!({
         "model": "deepseek-flash",
@@ -439,7 +454,7 @@ fn completion_streams_deltas_and_usage_incrementally() {
     );
     assert_eq!(
         response["choices"][0]["message"]["reasoning_content"],
-        "first [redacted]"
+        "first 層[redacted]"
     );
     assert_eq!(response["choices"][0]["finish_reason"], "stop");
     assert_eq!(response["usage"]["prompt_tokens"], 12);
@@ -448,7 +463,7 @@ fn completion_streams_deltas_and_usage_incrementally() {
         events,
         vec![
             StreamEvent::Reasoning("first ".into()),
-            StreamEvent::Reasoning("[redacted]".into()),
+            StreamEvent::Reasoning("層[redacted]".into()),
             StreamEvent::Content("{\"actions\":[]}".into()),
             StreamEvent::Usage {
                 prompt_tokens: 12,
