@@ -1,5 +1,8 @@
 use base64::Engine as _;
-use cubex::agent::{LiveEvent, LiveHooks, Notebook, Player, StreamEvent, parse, run, run_live, scramble};
+use cubex::agent::{
+    LiveEvent, LiveHooks, Notebook, Player, StreamEvent, parse, run, run_live, scramble,
+    thinking_enabled,
+};
 use cubex::observation::Table;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -174,8 +177,6 @@ fn logged_inputs_and_outputs_and_early_stop() {
             assert_eq!(&saved, request);
             answers.pop_front().ok_or_else(|| "no answer".to_owned())
         },
-        5,
-        8,
         80,
         16384,
     )
@@ -245,8 +246,6 @@ fn no_host_commands_and_hard_budget() {
     let result = run(
         &mut player,
         |_| Ok(reply(&content, "stop")),
-        4,
-        8,
         10,
         16384,
     )
@@ -266,23 +265,20 @@ fn scramble_matches_python_reference() {
 
 #[test]
 fn parse_limits_actions_and_memo() {
-    assert!(parse("{\"actions\":[]}", 8).is_err());
-    assert!(parse("{\"actions\":[{\"op\":\"look\"}]}", 0).is_err());
+    assert!(parse("{\"actions\":[]}").is_err());
+    let nine = json!({
+        "actions": (0..9).map(|_| json!({"op": "look"})).collect::<Vec<_>>()
+    })
+    .to_string();
+    assert!(parse(&nine).is_err());
     assert!(
-        parse(
-            &json!({"memo": "a".repeat(201), "actions": [{"op": "look"}]}).to_string(),
-            8
-        )
-        .is_err()
+        parse(&json!({"memo": "a".repeat(201), "actions": [{"op": "look"}]}).to_string()).is_err()
     );
     assert_eq!(
-        parse(
-            &json!({"memo": "a".repeat(200), "actions": [{"op": "look"}]}).to_string(),
-            8
-        )
-        .unwrap()
-        .0
-        .len(),
+        parse(&json!({"memo": "a".repeat(200), "actions": [{"op": "look"}]}).to_string())
+            .unwrap()
+            .0
+            .len(),
         200
     );
 }
@@ -506,7 +502,7 @@ fn live_run_emits_thinking_deltas_and_cumulative_usage() {
         emit: &mut emit,
         ask: &mut ask,
     };
-    let result = run_live(&mut player, &mut hooks, 1, 1, 100, 100).unwrap();
+    let result = run_live(&mut player, &mut hooks, 100, 100).unwrap();
     assert_eq!(result["calls"], 1);
     assert_eq!(result["applied"], 1);
     assert_eq!(result["usage"]["prompt_tokens"], 20);
@@ -530,6 +526,57 @@ fn live_run_emits_thinking_deltas_and_cumulative_usage() {
         })
         .collect();
     assert_eq!(usages, vec![(20, 10)]);
+}
+
+#[test]
+fn player_request_applies_reasoning_setting() {
+    let temp = TempDir::new();
+    let cases: [(Option<&str>, &str, Option<&str>); 5] = [
+        (None, "enabled", None),
+        (Some("off"), "disabled", Some("none")),
+        (Some("low"), "enabled", Some("low")),
+        (Some("high"), "enabled", Some("high")),
+        (Some("max"), "enabled", Some("max")),
+    ];
+    for (index, (reasoning, thinking, effort)) in cases.into_iter().enumerate() {
+        let notes = Notebook::new(
+            Connection::open(temp.path().join(format!("reasoning-{index}.db"))).unwrap(),
+            "3x3",
+            "first",
+        )
+        .unwrap();
+        let table = Table::new("3x3", 512, &["R".to_owned()]).unwrap();
+        let run_dir = temp.path().join(format!("reasoning-{index}"));
+        let mut player = Player::new(table, notes, "3x3", run_dir).unwrap();
+        player.reasoning = reasoning.map(str::to_owned);
+        let content = json!({"actions": [{"op": "look"}]}).to_string();
+        let mut checked = false;
+        run(
+            &mut player,
+            |request| {
+                assert_eq!(request["thinking"]["type"], thinking);
+                assert_eq!(
+                    request.get("reasoning_effort").and_then(Value::as_str),
+                    effort
+                );
+                checked = true;
+                Ok(reply(&content, "stop"))
+            },
+            Some(1i64),
+            None::<i64>,
+        )
+        .unwrap();
+        assert!(checked);
+    }
+}
+
+#[test]
+fn reasoning_off_disables_thinking() {
+    assert!(thinking_enabled(None));
+    assert!(thinking_enabled(Some("low")));
+    assert!(!thinking_enabled(Some("off")));
+    assert!(!thinking_enabled(Some(" Disabled ")));
+    assert!(!thinking_enabled(Some("none")));
 }
 
 #[test]

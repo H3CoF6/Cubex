@@ -2,7 +2,10 @@
 //! global overview, per-instance chat and persistent history.
 use super::*;
 use crate::ui::{self, BtnKind, Palette};
-use cubex::agent::{LiveEvent, LiveHooks, Notebook, Player, StreamEvent, complete_stream_at, run_live};
+use cubex::agent::{
+    LiveEvent, LiveHooks, Notebook, Player, StreamEvent, complete_stream_at, run_live,
+    thinking_enabled,
+};
 use cubex::board::Surface;
 use cubex::observation::Table;
 use egui::{Color32 as C, *};
@@ -17,8 +20,6 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TAB_BAR_H: f32 = 42.;
-const CALL_LIMIT: i64 = 10;
-const ACTION_LIMIT: i64 = 40;
 
 fn green() -> C {
     C::from_rgb(34, 164, 110)
@@ -397,7 +398,14 @@ impl AgentInstance {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut setup_moves = self.setup_moves.clone();
         setup_moves.extend_from_slice(&self.moves);
-        self.activity = if setup_moves.is_empty() { "scrambling" } else { "thinking" }.into();
+        self.activity = if setup_moves.is_empty() {
+            "scrambling"
+        } else if thinking_enabled(self.reasoning.as_deref()) {
+            "thinking"
+        } else {
+            "generating"
+        }
+        .into();
         self.run_start = self.moves.len();
         self.status = AgentStatus::Running;
         self.drag = None;
@@ -417,6 +425,7 @@ impl AgentInstance {
             key,
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            reasoning: self.reasoning.clone(),
             id: self.id,
             created_unix: now_unix(),
             run_dir,
@@ -580,6 +589,7 @@ struct WorkerInit {
     key: String,
     base_url: String,
     model: String,
+    reasoning: Option<String>,
     id: u64,
     created_unix: u64,
     run_dir: PathBuf,
@@ -619,6 +629,7 @@ fn spawn_worker(init: WorkerInit) {
         key,
         base_url,
         model,
+        reasoning,
         id,
         created_unix,
         run_dir,
@@ -665,9 +676,8 @@ fn spawn_worker(init: WorkerInit) {
                     "puzzle": puzzle_id,
                     "setup": setup_moves,
                     "model": model,
+                    "reasoning": reasoning.clone(),
                     "created_unix": created_unix,
-                    "calls": CALL_LIMIT,
-                    "actions": ACTION_LIMIT,
                     "tokens": null,
                     "per_call": null,
                 }),
@@ -679,6 +689,7 @@ fn spawn_worker(init: WorkerInit) {
             let notes = Notebook::open(&notes_path, &puzzle_id, &game)?;
             let mut player = Player::new(table, notes, &puzzle_id, run_dir.clone())?;
             player.model = model;
+            player.reasoning = reasoning;
             let cancel_check = cancel.clone();
             let cancelled = move || cancel_check.load(Ordering::Relaxed);
             let rx = rx;
@@ -765,14 +776,7 @@ fn spawn_worker(init: WorkerInit) {
                 emit: &mut emit,
                 ask: &mut ask,
             };
-            run_live(
-                &mut player,
-                &mut hooks,
-                CALL_LIMIT,
-                ACTION_LIMIT,
-                None,
-                None,
-            )
+            run_live(&mut player, &mut hooks, None, None)
         })();
         if let Err(error) = result {
             let _ = save_json(
@@ -1370,6 +1374,7 @@ fn activity_text(lang: Lang, activity: &str) -> &'static str {
     match activity {
         "scrambling" => ui::t(lang, "Scrambling", "打乱中"),
         "thinking" => ui::t(lang, "Thinking", "思考中"),
+        "generating" => ui::t(lang, "Generating", "生成中"),
         "acting" => ui::t(lang, "Turning", "转动中"),
         "stopping" => ui::t(lang, "Stopping", "正在结束"),
         _ => "",
@@ -1549,6 +1554,7 @@ impl Cubex {
             let url = if url.is_empty() { cubex::agent::DEFAULT_BASE_URL } else { url };
             cfg.model.trim() == inst.model && url == inst.base_url && !cfg.api_key.trim().is_empty()
         });
+        let next_reasoning = config.map(|cfg| cfg.reasoning.clone());
         let restart = || -> Result<_, String> {
             let cfg = config.ok_or_else(|| ui::t(
                 lang, "Check the model and API key in Settings", "请在设置中检查模型和 API Key"
@@ -1559,8 +1565,11 @@ impl Cubex {
         };
         match restart() {
             Ok((key, run_dir)) => {
+                if let Some(reasoning) = next_reasoning {
+                    inst.reasoning = reasoning;
+                }
                 inst.logs.push(AgentLog::info("restart", ui::t(
-                    lang, "Restarted with a fresh budget", "已重新启动，预算已重置"
+                    lang, "Restarted", "已重新启动"
                 ).into()));
                 inst.calls = 0;
                 inst.actions = 0;
@@ -2249,7 +2258,7 @@ impl Cubex {
         lang: Lang,
         alpha: f32,
         interactive: bool,
-        current: bool,
+        _current: bool,
         _salt: u8,
     ) {
         let zh = lang.zh();
@@ -2257,18 +2266,24 @@ impl Cubex {
         let p = ui.painter().with_clip_rect(area);
         p.rect_filled(area, 0, pal.bg);
         let header_h = 46.;
-        let count = self.agent.instances.len();
-        let running = self
+        let ids: Vec<u64> = self
             .agent
-            .instances
+            .open_tabs
             .iter()
+            .copied()
+            .filter(|id| self.agent.instances.iter().any(|i| i.id == *id))
+            .collect();
+        let count = ids.len();
+        let running = ids
+            .iter()
+            .filter_map(|id| self.agent.instances.iter().find(|i| i.id == *id))
             .filter(|i| i.status == AgentStatus::Running)
             .count();
         ui::label(
             &p,
             pos2(area.left() + 24., area.top() + 20.),
             Align2::LEFT_TOP,
-            ui::t(lang, "All instances", "全部实例"),
+            ui::t(lang, "Open instances", "打开的实例"),
             16.,
             ui::fade(pal.ink, alpha),
         );
@@ -2298,11 +2313,6 @@ impl Cubex {
             ui::fade(pal.muted, alpha),
         );
 
-        let ids: Vec<u64> = if current {
-            self.agent.instances.iter().map(|i| i.id).collect()
-        } else {
-            self.agent.instances.iter().map(|i| i.id).collect()
-        };
         let grid_area = Rect::from_min_max(
             pos2(area.left(), area.top() + header_h),
             pos2(area.right(), area.bottom()),
@@ -2319,7 +2329,7 @@ impl Cubex {
                 &p,
                 pos2(grid_area.center().x, grid_area.center().y + 12.),
                 Align2::CENTER_CENTER,
-                ui::t(lang, "No Agent instances yet", "暂无 Agent 实例"),
+                ui::t(lang, "No open Agent instances", "暂无打开的 Agent 实例"),
                 14.5,
                 ui::fade(pal.ink, alpha),
             );
@@ -2578,12 +2588,19 @@ impl Cubex {
             );
             y += 24.;
             let subtitle = if view == AgentView::Overview {
-                let total = self.agent.instances.len();
+                let total = self
+                    .agent
+                    .open_tabs
+                    .iter()
+                    .filter(|id| self.agent.instances.iter().any(|i| i.id == **id))
+                    .count();
                 let running = self
                     .agent
                     .instances
                     .iter()
-                    .filter(|i| i.status == AgentStatus::Running)
+                    .filter(|i| {
+                        self.agent.open_tabs.contains(&i.id) && i.status == AgentStatus::Running
+                    })
                     .count();
                 if lang_zh {
                     format!("{total} 个实例 · {running} 个运行中")
@@ -2600,6 +2617,10 @@ impl Cubex {
                             .trim_start_matches("https://")
                             .trim_start_matches("http://"),
                     );
+                }
+                if let Some(reasoning) = &inst.reasoning {
+                    sub.push_str(ui::t(lang, " · Reasoning ", " · 思考 "));
+                    sub.push_str(ui::reasoning_name(lang, reasoning));
                 }
                 sub
             } else {
@@ -2624,17 +2645,16 @@ impl Cubex {
             // Time, steps and tokens.
             let (elapsed, steps, prompt_tokens, completion_tokens) =
                 if view == AgentView::Overview {
-                    let total_steps: i64 = self.agent.instances.iter().map(|i| i.steps()).sum();
-                    let max_elapsed = self
+                    let open: Vec<&AgentInstance> = self
                         .agent
                         .instances
                         .iter()
-                        .map(|i| i.elapsed())
-                        .fold(0., f64::max);
-                    let prompt_tokens =
-                        self.agent.instances.iter().map(|i| i.prompt_tokens).sum();
-                    let completion_tokens =
-                        self.agent.instances.iter().map(|i| i.completion_tokens).sum();
+                        .filter(|i| self.agent.open_tabs.contains(&i.id))
+                        .collect();
+                    let total_steps: i64 = open.iter().map(|i| i.steps()).sum();
+                    let max_elapsed = open.iter().map(|i| i.elapsed()).fold(0., f64::max);
+                    let prompt_tokens = open.iter().map(|i| i.prompt_tokens).sum();
+                    let completion_tokens = open.iter().map(|i| i.completion_tokens).sum();
                     (max_elapsed, total_steps, prompt_tokens, completion_tokens)
                 } else if let Some(index) = selected_index {
                     let inst = &self.agent.instances[index];
@@ -3325,8 +3345,8 @@ impl Cubex {
                                             );
                                             let mut meta = cfg.base_url.clone();
                                             if let Some(reason) = &cfg.reasoning {
-                                                meta.push_str(" · ");
-                                                meta.push_str(reason);
+                                                meta.push_str(ui::t(lang, " · Reasoning ", " · 思考 "));
+                                                meta.push_str(ui::reasoning_name(lang, reason));
                                             }
                                             ui::label(
                                                 &painter.with_clip_rect(clip),
@@ -4098,10 +4118,14 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang, key:
                             .size(10.5)
                             .color(pal.faint),
                     );
+                    // The chat history is itself a ScrollArea. Once this block is
+                    // below the outer viewport, available height can reach zero;
+                    // match the min height to the cap so the content does not
+                    // collapse into just the header.
                     ScrollArea::vertical()
                         .id_salt(("agent_thinking", key))
                         .max_height(88.)
-                        .min_scrolled_height(0.)
+                        .min_scrolled_height(88.)
                         .auto_shrink([false, true])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {

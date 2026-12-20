@@ -363,13 +363,23 @@ pub(crate) fn pieces_text(lang: Lang, count: usize) -> String {
     }
 }
 
-fn reasoning_name(lang: Lang, value: &str) -> &str {
-    match value {
-        "low" => t(lang, "Low", "低"),
-        "medium" => t(lang, "Medium", "中"),
-        "high" => t(lang, "High", "高"),
-        "minimal" => t(lang, "Minimal", "最低"),
-        other => other,
+pub(crate) fn reasoning_name(lang: Lang, value: &str) -> &str {
+    let value = value.trim();
+    let is = |names: &[&str]| names.iter().any(|name| value.eq_ignore_ascii_case(name));
+    if is(&["off", "none", "disabled"]) {
+        t(lang, "Off", "关闭")
+    } else if is(&["minimal"]) {
+        t(lang, "Minimal", "最低")
+    } else if is(&["low"]) {
+        t(lang, "Low", "低")
+    } else if is(&["medium"]) {
+        t(lang, "Medium", "中")
+    } else if is(&["high", "xhigh"]) {
+        t(lang, "High", "高")
+    } else if is(&["max", "ultra"]) {
+        t(lang, "Max", "最高")
+    } else {
+        value
     }
 }
 
@@ -1973,18 +1983,26 @@ impl Cubex {
                                             t(lang, "Reasoning level (optional)", "思考等级（可选）"),
                                             &pal,
                                         );
+                                        let reasoning_options = [
+                                            (None, t(lang, "Default", "默认")),
+                                            (Some("off"), t(lang, "Off", "关闭")),
+                                            (Some("low"), t(lang, "Low", "低")),
+                                            (Some("medium"), t(lang, "Medium", "中")),
+                                            (Some("high"), t(lang, "High", "高")),
+                                            (Some("max"), t(lang, "Max", "最高")),
+                                        ];
+                                        let gap = 6.;
+                                        let button_w = ((ui.available_width()
+                                            - gap * (reasoning_options.len() as f32 - 1.))
+                                            / reasoning_options.len() as f32)
+                                            .clamp(46., 72.);
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing = vec2(6., 6.);
-                                            for (value, name) in [
-                                                (None, t(lang, "Default", "不设置")),
-                                                (Some("low"), t(lang, "Low", "低")),
-                                                (Some("medium"), t(lang, "Medium", "中")),
-                                                (Some("high"), t(lang, "High", "高")),
-                                            ] {
+                                            ui.spacing_mut().item_spacing = vec2(gap, 6.);
+                                            for (value, name) in reasoning_options {
                                                 let selected = d.reasoning.as_deref() == value;
                                                 let resp = custom_button(
                                                     ui,
-                                                    vec2(72., 30.),
+                                                    vec2(button_w, 30.),
                                                     name,
                                                     None,
                                                     if selected {
@@ -2001,6 +2019,15 @@ impl Cubex {
                                                 }
                                             }
                                         });
+                                        ui.label(
+                                            RichText::new(t(
+                                                lang,
+                                                "Off skips thinking; levels set reasoning effort (DeepSeek: low / high / max).",
+                                                "关闭可跳过思考；档位对应模型的思考强度（DeepSeek 支持低 / 高 / 最高）。",
+                                            ))
+                                            .size(11.5)
+                                            .color(pal.muted),
+                                        );
                                         if let Some(err) = &d.error {
                                             ui.add_space(2.);
                                             ui.label(

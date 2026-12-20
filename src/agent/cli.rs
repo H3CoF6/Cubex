@@ -11,10 +11,9 @@ struct Options {
     setup: Option<Vec<String>>,
     length: i64,
     seed: Option<i128>,
-    calls: i64,
-    actions: i64,
     per_call: Option<i64>,
     tokens: Option<i64>,
+    reasoning: Option<String>,
     help: bool,
 }
 
@@ -26,10 +25,9 @@ impl Default for Options {
             setup: None,
             length: 3,
             seed: None,
-            calls: 10,
-            actions: 40,
             per_call: None,
             tokens: None,
+            reasoning: None,
             help: false,
         }
     }
@@ -37,7 +35,8 @@ impl Default for Options {
 
 fn usage() -> &'static str {
     "usage: cubex-agent [--home PATH] [--puzzle ID] [--setup MOVE ... | --length N]
-                    [--seed N] [--calls N] [--actions N] [--per-call N] [--tokens N]"
+                    [--seed N] [--per-call N] [--tokens N]
+                    [--reasoning off|low|medium|high|max]"
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -89,16 +88,6 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "argument --seed: invalid int value".to_owned())?,
                 )
             }
-            "--calls" => {
-                options.calls = value("--calls")?
-                    .parse()
-                    .map_err(|_| "argument --calls: invalid int value".to_owned())?
-            }
-            "--actions" => {
-                options.actions = value("--actions")?
-                    .parse()
-                    .map_err(|_| "argument --actions: invalid int value".to_owned())?
-            }
             "--per-call" => {
                 options.per_call = Some(
                     value("--per-call")?
@@ -113,17 +102,27 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "argument --tokens: invalid int value".to_owned())?,
                 )
             }
+            "--reasoning" => {
+                let reasoning = value("--reasoning")?;
+                if !matches!(
+                    reasoning.as_str(),
+                    "off" | "low" | "medium" | "high" | "max"
+                ) {
+                    return Err(
+                        "argument --reasoning: expected one of off, low, medium, high, max".into(),
+                    );
+                }
+                options.reasoning = Some(reasoning);
+            }
             _ => return Err(format!("unrecognized argument: {arg}")),
         }
         index += 1;
     }
     if options.length <= 0
-        || options.calls <= 0
-        || options.actions <= 0
         || options.tokens.is_some_and(|n| n <= 0)
         || options.per_call.is_some_and(|n| n <= 0)
     {
-        return Err("budgets and length must be positive".into());
+        return Err("length and token budgets must be positive".into());
     }
     if options.puzzle != "3x3" && options.setup.as_ref().is_none_or(|moves| moves.is_empty()) {
         return Err("provide --setup for non-classic puzzles".into());
@@ -178,10 +177,9 @@ fn run_cli(options: Options) -> Result<i32, String> {
         &json!({
             "puzzle": options.puzzle,
             "setup": setup,
-            "calls": options.calls,
-            "actions": options.actions,
             "tokens": options.tokens,
             "per_call": options.per_call,
+            "reasoning": options.reasoning.clone(),
         }),
     )?;
     let table = Table::new(&options.puzzle, 512, &setup)
@@ -189,11 +187,10 @@ fn run_cli(options: Options) -> Result<i32, String> {
     let db_path = options.home.join("notes.db");
     let notes = Notebook::open(&db_path, &options.puzzle, &game)?;
     let mut player = Player::new(table, notes, &options.puzzle, directory)?;
+    player.reasoning = options.reasoning;
     let result = run(
         &mut player,
         |request| complete(request, &key),
-        options.calls,
-        options.actions,
         options.tokens,
         options.per_call,
     )?;
@@ -220,7 +217,9 @@ pub fn main(args: Vec<String>) -> i32 {
     };
     if options.help {
         println!(
-            "Run one visual puzzle session using the Rust observation table and DeepSeek.\n\n{}",
+            "Run one visual puzzle session using the Rust observation table and DeepSeek.\n\n{}\n\n\
+             --reasoning selects the thinking level; off disables thinking and the\n\
+             provider default is used when it is omitted.",
             usage()
         );
         return 0;

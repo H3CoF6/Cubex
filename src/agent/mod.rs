@@ -22,7 +22,43 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_MODEL: &str = "deepseek-flash";
 
-const RETRY: &str = "请在预算内尽快给出下一步 JSON，之后还有机会看图调整。";
+const RETRY: &str = "请尽快给出下一步 JSON，之后还有机会看图调整。";
+const ROUND_ACTION_LIMIT: usize = 8;
+
+/// Whether a reasoning setting keeps the model's thinking mode on.
+pub fn thinking_enabled(reasoning: Option<&str>) -> bool {
+    !matches!(
+        reasoning
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("off" | "none" | "disabled")
+    )
+}
+
+/// DeepSeek uses `thinking.type` for the toggle and `reasoning_effort` for
+/// the level. The effort value still passes through unchanged so other
+/// OpenAI-compatible endpoints can interpret it.
+fn apply_reasoning(request: &mut Value, reasoning: Option<&str>) {
+    match reasoning
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("off" | "none" | "disabled") => {
+            request["thinking"] = json!({"type": "disabled"});
+            request["reasoning_effort"] = json!("none");
+        }
+        Some(level) => {
+            request["thinking"] = json!({"type": "enabled"});
+            request["reasoning_effort"] = json!(level);
+        }
+        None => {
+            request["thinking"] = json!({"type": "enabled"});
+        }
+    }
+}
 
 fn save(path: &Path, data: &Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
@@ -30,7 +66,7 @@ fn save(path: &Path, data: &Value) -> Result<(), String> {
     fs::write(path, text).map_err(|e| e.to_string())
 }
 
-pub fn parse(content: &str, remaining: i64) -> Result<(String, Vec<Map<String, Value>>), String> {
+pub fn parse(content: &str) -> Result<(String, Vec<Map<String, Value>>), String> {
     let value: Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
     let object = value
         .as_object()
@@ -39,9 +75,8 @@ pub fn parse(content: &str, remaining: i64) -> Result<(String, Vec<Map<String, V
         .get("actions")
         .and_then(Value::as_array)
         .ok_or_else(|| "expected JSON with actions array".to_owned())?;
-    let limit = remaining.min(8);
-    if actions.is_empty() || actions.len() as i64 > limit {
-        return Err(format!("expected 1..{limit} actions"));
+    if actions.is_empty() || actions.len() > ROUND_ACTION_LIMIT {
+        return Err(format!("expected 1..{ROUND_ACTION_LIMIT} actions"));
     }
     let memo = match object.get("memo") {
         None => String::new(),
@@ -539,6 +574,7 @@ pub struct Player {
     image: String,
     view: Value,
     pub model: String,
+    pub reasoning: Option<String>,
 }
 
 impl Player {
@@ -566,6 +602,7 @@ impl Player {
             image: String::new(),
             view: Value::Null,
             model: DEFAULT_MODEL.to_owned(),
+            reasoning: None,
         };
         let initial = if classic {
             json!({"op": "sheet"})
@@ -590,6 +627,10 @@ impl Player {
 
     pub fn system(&self) -> &str {
         &self.system
+    }
+
+    pub fn thinking_enabled(&self) -> bool {
+        thinking_enabled(self.reasoning.as_deref())
     }
 
     pub fn queue_message(&mut self, message: String) {
@@ -686,15 +727,13 @@ impl Player {
         Value::Object(event)
     }
 
-    fn request(&self, calls: i64, actions: i64, max_tokens: Option<i64>) -> Result<Value, String> {
+    fn request(&self, max_tokens: Option<i64>) -> Result<Value, String> {
         let mut state = json!({
             "view": self.view,
             "recent": self.recent.iter().cloned().collect::<Vec<_>>(),
             "memo": self.memo,
             "notebook": self.toolbox.notes_index(0)?,
             "feedback": self.feedback,
-            "remaining_calls": calls,
-            "remaining_actions": actions,
         });
         if !self.inbox.is_empty() {
             state["user_messages"] = json!(self.inbox);
@@ -707,7 +746,6 @@ impl Player {
         );
         let mut request = json!({
             "model": self.model,
-            "thinking": {"type": "enabled"},
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": [
@@ -718,6 +756,7 @@ impl Player {
                 ]}
             ]
         });
+        apply_reasoning(&mut request, self.reasoning.as_deref());
         if let Some(limit) = max_tokens {
             request["max_tokens"] = json!(limit);
         }
@@ -730,7 +769,7 @@ enum Parsed {
     Retry(String),
 }
 
-fn parse_choice(choice: &Value, remaining: i64) -> Result<Parsed, String> {
+fn parse_choice(choice: &Value) -> Result<Parsed, String> {
     let finish = choice
         .get("finish_reason")
         .ok_or_else(|| "missing finish_reason".to_owned())?;
@@ -748,7 +787,7 @@ fn parse_choice(choice: &Value, remaining: i64) -> Result<Parsed, String> {
         Value::String(text) => text.as_str(),
         _ => return Err("message content must be a string".into()),
     };
-    Ok(match parse(content, remaining) {
+    Ok(match parse(content) {
         Ok((memo, batch)) => Parsed::Batch(memo, batch),
         Err(error) => Parsed::Retry(error),
     })
@@ -765,8 +804,6 @@ fn output_limit(total: Option<i64>, per_call: Option<i64>, used: i64) -> Option<
 pub fn run<F>(
     player: &mut Player,
     mut ask: F,
-    calls: i64,
-    actions: i64,
     tokens: impl Into<Option<i64>>,
     per_call: impl Into<Option<i64>>,
 ) -> Result<Value, String>
@@ -782,16 +819,15 @@ where
     if player.solved() {
         return Err("initial position is already solved".into());
     }
-    for i in 1..=calls {
-        let remaining = actions - player.actions;
+    loop {
         let limit = output_limit(tokens, per_call, completion_tokens);
-        if remaining <= 0 || limit.is_some_and(|n| n <= 0) {
+        if limit.is_some_and(|n| n <= 0) {
             break;
         }
-        count = i;
-        let folder = directory.join(format!("{i:03}"));
+        count += 1;
+        let folder = directory.join(format!("{count:03}"));
         fs::create_dir(&folder).map_err(|e| e.to_string())?;
-        let request = player.request(calls - i + 1, remaining, limit)?;
+        let request = player.request(limit)?;
         save(&folder.join("request.json"), &request)?;
         save(
             &folder.join("view.json"),
@@ -834,7 +870,7 @@ where
                         .and_then(Value::as_array)
                         .and_then(|choices| choices.first())
                         .ok_or_else(|| "missing choice".to_owned())?;
-                    parse_choice(choice, remaining)
+                    parse_choice(choice)
                 })();
                 match parsed {
                     Err(error) => {
@@ -892,7 +928,7 @@ where
             &json!({"elapsed_seconds": rounded}),
         )?;
         let encoded = serde_json::to_string(&events).map_err(|e| e.to_string())?;
-        println!("{} {}", i, encoded.chars().take(600).collect::<String>());
+        println!("{} {}", count, encoded.chars().take(600).collect::<String>());
         let _ = io::stdout().flush();
         if status == "solved" || failed {
             break;
@@ -951,8 +987,6 @@ fn reasoning_text(response: &Value) -> Option<String> {
 pub fn run_live(
     player: &mut Player,
     hooks: &mut LiveHooks<'_>,
-    calls: i64,
-    actions: i64,
     tokens: impl Into<Option<i64>>,
     per_call: impl Into<Option<i64>>,
 ) -> Result<Value, String> {
@@ -971,7 +1005,7 @@ pub fn run_live(
     let emit = &mut *hooks.emit;
     let ask = &mut *hooks.ask;
     let mut stopped = false;
-    for i in 1..=calls {
+    loop {
         if cancelled() {
             status = "stopped".into();
             break;
@@ -979,15 +1013,14 @@ pub fn run_live(
         for message in messages() {
             player.queue_message(message);
         }
-        let remaining = actions - player.actions;
         let limit = output_limit(tokens, per_call, completion_tokens);
-        if remaining <= 0 || limit.is_some_and(|n| n <= 0) {
+        if limit.is_some_and(|n| n <= 0) {
             break;
         }
-        count = i;
-        let folder = directory.join(format!("{i:03}"));
+        count += 1;
+        let folder = directory.join(format!("{count:03}"));
         fs::create_dir(&folder).map_err(|e| e.to_string())?;
-        let request = player.request(calls - i + 1, remaining, limit)?;
+        let request = player.request(limit)?;
         player.inbox.clear();
         save(&folder.join("request.json"), &request)?;
         save(
@@ -1005,7 +1038,11 @@ pub fn run_live(
         let mut failed = false;
         emit(LiveEvent::Status {
             state: "running".into(),
-            detail: "thinking".into(),
+            detail: if player.thinking_enabled() {
+                "thinking".into()
+            } else {
+                "generating".into()
+            },
         });
         let mut saw_reasoning = false;
         let mut streamed_usage = None;
@@ -1073,7 +1110,7 @@ pub fn run_live(
                         .and_then(Value::as_array)
                         .and_then(|choices| choices.first())
                         .ok_or_else(|| "missing choice".to_owned())?;
-                    parse_choice(choice, remaining)
+                    parse_choice(choice)
                 })();
                 if call_usage.is_some()
                     && streamed_usage != Some((prompt_tokens, completion_tokens))
@@ -1166,7 +1203,7 @@ pub fn run_live(
             &json!({"elapsed_seconds": rounded}),
         )?;
         let encoded = serde_json::to_string(&events).map_err(|e| e.to_string())?;
-        println!("{} {}", i, encoded.chars().take(600).collect::<String>());
+        println!("{} {}", count, encoded.chars().take(600).collect::<String>());
         let _ = io::stdout().flush();
         if stopped || status == "solved" || failed {
             break;
