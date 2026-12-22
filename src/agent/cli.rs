@@ -1,5 +1,6 @@
 use super::{Notebook, Player, complete, run, save, scramble};
 use crate::observation::Table;
+use crate::research::ResearchLimits;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ struct Options {
     per_call: Option<i64>,
     tokens: Option<i64>,
     reasoning: Option<String>,
+    research: bool,
     help: bool,
 }
 
@@ -28,6 +30,7 @@ impl Default for Options {
             per_call: None,
             tokens: None,
             reasoning: None,
+            research: false,
             help: false,
         }
     }
@@ -36,7 +39,7 @@ impl Default for Options {
 fn usage() -> &'static str {
     "usage: cubex-agent [--home PATH] [--puzzle ID] [--setup MOVE ... | --length N]
                     [--seed N] [--per-call N] [--tokens N]
-                    [--reasoning off|low|medium|high|max]"
+                    [--reasoning off|low|medium|high|max] [--research]"
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -102,6 +105,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "argument --tokens: invalid int value".to_owned())?,
                 )
             }
+            "--research" => options.research = true,
             "--reasoning" => {
                 let reasoning = value("--reasoning")?;
                 if !matches!(
@@ -180,13 +184,24 @@ fn run_cli(options: Options) -> Result<i32, String> {
             "tokens": options.tokens,
             "per_call": options.per_call,
             "reasoning": options.reasoning.clone(),
+            "mode": if options.research { "research" } else { "visual" },
         }),
     )?;
     let table = Table::new(&options.puzzle, 512, &setup)
         .map_err(|error| format!("observe failed, check puzzle and setup: {error}"))?;
     let db_path = options.home.join("notes.db");
     let notes = Notebook::open(&db_path, &options.puzzle, &game)?;
-    let mut player = Player::new(table, notes, &options.puzzle, directory)?;
+    let mut player = if options.research {
+        Player::new_research(
+            table,
+            notes,
+            &options.puzzle,
+            directory,
+            ResearchLimits::default(),
+        )?
+    } else {
+        Player::new(table, notes, &options.puzzle, directory)?
+    };
     player.reasoning = options.reasoning;
     let result = run(
         &mut player,
@@ -217,9 +232,11 @@ pub fn main(args: Vec<String>) -> i32 {
     };
     if options.help {
         println!(
-            "Run one visual puzzle session using the Rust observation table and DeepSeek.\n\n{}\n\n\
+            "Run one puzzle session using the Rust observation table and DeepSeek.\n\n{}\n\n\
              --reasoning selects the thinking level; off disables thinking and the\n\
-             provider default is used when it is omitted.",
+             provider default is used when it is omitted.\n\
+             --research enables the research workspace: exported puzzle files, file tools\n\
+             and a sandboxed Lua 5.4 runtime for this run.",
             usage()
         );
         return 0;

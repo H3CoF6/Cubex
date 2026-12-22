@@ -9,7 +9,7 @@ use base64::{
 use cubex_core::mechanism::{Definition, Fill, Mechanism, Track, TurnRule};
 use flate2::read::DeflateDecoder;
 pub use gallery::{Geometry, Twistylab};
-pub use puppet::puppet;
+pub use puppet::{PuppetInfo, puppet, puppet_info};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read};
 
@@ -201,6 +201,10 @@ pub fn import(input: &str) -> Result<Mechanism> {
 pub fn import_solved(input: &str) -> Result<Mechanism> {
     let share: Share = decode(input)?;
     share.d.build()
+}
+
+pub fn decode_share<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
+    decode(input)
 }
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {

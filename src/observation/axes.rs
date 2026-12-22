@@ -113,6 +113,30 @@ impl Axes {
         (legend, marks)
     }
 
+    /// Executable public action mapping for every unconditional grip name:
+    /// axis label, region index and signed `degrees` or `steps` accepted by
+    /// `twist` / `hold`. This is the same mapping `resolve` uses.
+    pub(crate) fn public_actions(&self, grips: &BTreeMap<String, Grip>) -> BTreeMap<String, Value> {
+        let mut result = BTreeMap::new();
+        for (label, groups) in &self.0 {
+            for (region, names) in groups.iter().enumerate() {
+                for name in names {
+                    let mut entry = json!({"axis": label, "region": region + 1});
+                    match grips[name].motion {
+                        Motion::Exact(a) => {
+                            entry["degrees"] = json!(degrees(a));
+                        }
+                        Motion::Steps(n) => {
+                            entry["steps"] = json!(-n);
+                        }
+                    }
+                    result.insert(name.clone(), entry);
+                }
+            }
+        }
+        result
+    }
+
     pub fn resolve(
         &self,
         board: &Board,

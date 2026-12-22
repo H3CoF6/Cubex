@@ -36,6 +36,8 @@ struct StrictTurn {
 #[derive(Clone)]
 pub struct Pcubes {
     pub assembly: Assembly,
+    /// Original construction definition JSON used to build this puzzle.
+    pub definition: String,
     controls: Arc<Controls>,
 }
 
@@ -288,6 +290,7 @@ fn load_pcubes(json: &str) -> Pcubes {
     }
     Pcubes {
         assembly,
+        definition: json.to_owned(),
         controls: Arc::new(Controls {
             palette,
             drag_moves,
@@ -802,6 +805,7 @@ impl Puzzle for Board {
             Self::Wall(a) => a.attempt(name).map(Self::Wall),
             Self::Pcubes(p) => Some(Self::Pcubes(Pcubes {
                 assembly: p.assembly.attempt(name)?,
+                definition: p.definition.clone(),
                 controls: p.controls.clone(),
             })),
             Self::Twistylab(t) => t.attempt(name).map(Self::Twistylab),

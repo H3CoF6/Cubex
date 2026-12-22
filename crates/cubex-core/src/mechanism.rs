@@ -125,6 +125,26 @@ impl Definition {
 }
 
 impl Mechanism {
+    /// Parsed rules for host export.
+    pub fn definition_rules(&self) -> &Definition {
+        &self.def
+    }
+
+    /// Current sticker at each slot.
+    pub fn slot_stickers(&self) -> &[String] {
+        &self.stickers
+    }
+
+    /// Current glued slot groups.
+    pub fn groups(&self) -> &[Vec<usize>] {
+        &self.groups
+    }
+
+    /// Solved sticker goal.
+    pub fn goal(&self) -> &[String] {
+        &self.def.goal
+    }
+
     pub fn solved(&self) -> Self {
         Self {
             def: self.def.clone(),

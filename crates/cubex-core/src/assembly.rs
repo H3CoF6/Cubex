@@ -234,6 +234,19 @@ impl Assembly {
         self.frame.rotation
     }
 
+    /// Current frame pose for host export.
+    pub fn frame_pose(&self) -> (DQuat, V) {
+        (self.frame.rotation, self.frame.offset)
+    }
+
+    /// Current part pose for host export.
+    pub fn part_poses(&self) -> Vec<(DQuat, V)> {
+        self.poses
+            .iter()
+            .map(|pose| (pose.rotation, pose.offset))
+            .collect()
+    }
+
     /// Unconditional control vocabulary. Even a blocked grip has a drawing.
     pub fn grips(&self) -> BTreeMap<String, Grip> {
         if let Some(rules) = &self.rules {
@@ -340,6 +353,52 @@ impl Assembly {
     /// Number of rigid parts, including hidden and compound parts.
     pub fn part_count(&self) -> usize {
         self.parts.len()
+    }
+
+    /// Home-frame part geometry for host export.
+    pub fn parts_data(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// Layered axes (when the assembly uses puzzle-defined layers).
+    pub fn rules_axes(&self) -> Option<&[layers::Axis]> {
+        self.rules.as_ref().map(|rules| rules.axes.as_slice())
+    }
+
+    /// Named layered selections (axis index, layers, motion).
+    pub fn rules_moves(&self) -> Option<&BTreeMap<String, layers::Selection>> {
+        self.rules.as_ref().map(|rules| &rules.moves)
+    }
+
+    /// Named strict moves when the assembly has no layered rules.
+    pub fn strict_moves(&self) -> Option<&BTreeMap<String, LayerTurn>> {
+        self.rules.is_none().then_some(&*self.moves)
+    }
+
+    /// Current layer phases and winding for host export.
+    pub fn phases_winding(&self) -> (&[Vec<f64>], &[Vec<f64>]) {
+        (&self.phases, &self.winding)
+    }
+
+    /// Solved rule name for host export.
+    pub fn solved_rule_name(&self) -> &'static str {
+        match self.goal.rule {
+            solved::SolvedRule::Strict => "strict",
+            solved::SolvedRule::Rigid => "rigid",
+            solved::SolvedRule::ColorDirections => "color_directions",
+            solved::SolvedRule::ColorAxes => "color_axes",
+            solved::SolvedRule::PlaneCount(_) => "plane_count",
+            solved::SolvedRule::DirectionsOrPlaneCount(_) => "directions_or_plane_count",
+            solved::SolvedRule::MonochromePlanes => "monochrome_planes",
+            solved::SolvedRule::DistinctColors => "distinct_colors",
+            solved::SolvedRule::Pattern => "pattern",
+            solved::SolvedRule::ColorPattern => "color_pattern",
+            solved::SolvedRule::SavedPatterns => "saved_patterns",
+            solved::SolvedRule::AdjoiningSameColors => "adjoining_same_colors",
+            solved::SolvedRule::RowsColsDistinct => "rows_cols_distinct",
+            solved::SolvedRule::RowsColsDiagDistinct => "rows_cols_diag_distinct",
+            solved::SolvedRule::Never => "never",
+        }
     }
 
     /// Host-side identities remain stable across poses, even for compound parts.

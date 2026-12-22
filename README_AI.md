@@ -22,9 +22,11 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 
 ## Agent 自主复原与调试
 
+研究模式的实施清单与验收用例见 [docs/agent-mlua/TODO.md](docs/agent-mlua/TODO.md) 和 [docs/agent-mlua/ACCEPTANCE.md](docs/agent-mlua/ACCEPTANCE.md)。下文先描述默认的视觉模式；研究模式由用户显式启用，见下一节。
+
 在项目根目录运行 `cargo run -q --bin cubex-agent -- --length 3 --seed 42`。Agent 直接在进程内调用 Rust 的观察表，不启动 Python 或 `observe` 子进程。读取环境变量 `DEEPSEEK_API_KEY` 或在终端隐藏输入。模型是官方 DeepSeek Flash，默认开启思考（强度 high）；可用 `--reasoning off` 关闭思考，或用 `--reasoning low|medium|high|max` 调整思考强度。每次运行会产生 API 费用。三阶默认随机打乱三步，相邻步不同轴。指定种子可以重现初始局面，也能用 `--setup F U R2` 指定宿主动作。其他魔方需指定初始动作，例如 `--puzzle puppet --setup u`。
 
-每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。模型没有文件、网页、求解器或回放接口。桌面端和命令行默认不限制调用次数、动作数和输出 token，一直运行到复原、出错或手动停止，模型服务自身的限制仍然适用。命令行可用 `--tokens N` 限制整局输出，用 `--per-call N` 限制单次输出，均包括思考，输入另计。截断的回复不会执行。 客户端严格校验 UTF-8。若解码后的 memo 含替换字符 U+FFFD，保留上轮提醒，跳过整批动作并请求重试。
+每轮只发送当前一张图、工具说明、最近八次操作、上轮提醒和笔记信息。模型返回含 `memo` 和 `actions` 的 JSON，每轮最多执行八次操作，遇到错误、卡住或复原立即停止该序列。视觉模式没有文件、网页、求解器或回放接口。桌面端和命令行默认不限制调用次数、动作数和输出 token，一直运行到复原、出错或手动停止，模型服务自身的限制仍然适用。命令行可用 `--tokens N` 限制整局输出，用 `--per-call N` 限制单次输出，均包括思考，输入另计。截断的回复不会执行。 客户端严格校验 UTF-8。若解码后的 memo 含替换字符 U+FFFD，保留上轮提醒，跳过整批动作并请求重试。
 
 目录 `.local/agent` 可通过 `--home` 更换。不同实验组可以用不同目录隔离记忆。SQLite 笔记库 `notes.db` 按全局、魔方种类和单局隔离。模型可以使用 `note_create`、`note_update`、`note_read`、`note_delete` 和 `note_list`。标题与摘要由模型写，默认显示最近 16 篇目录，最多两篇可置顶显示正文。普通正文按需读取，读取结果在下一轮可见。
 
@@ -40,6 +42,31 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 | 001/events.json、001/timing.json | 实际执行的动作、回执、图片或错误，以及本轮耗时 |
 
 运行 `cargo test --test agent` 离线验证循环、笔记读写、打乱种子、预算和请求格式。`examples/observe` 保留供无窗口逐行 JSON 观察调试。
+
+### 研究模式
+
+研究模式保留视觉模式，只由用户显式选择：命令行加 `--research`（`cargo run -q --bin cubex-agent -- --research`），桌面端在「Agent 模式」的新建实例弹窗勾选 “Research mode (workspace files + Lua, slower)”，默认不勾选。模式写入 `host.json` 的 `mode` 和桌面历史记录，重启或恢复历史时保留所属模式与运行目录；旧历史记录没有该字段时按视觉模式打开。
+
+- 每局在 `runs/<局号>/workspace/` 拥有独立根目录（桌面的运行目录在用户配置目录 `cubex/agent/runs/` 下），跨轮持久化，实例之间互不可见。`puzzle/` 由宿主管理且只读，包含 `definition.json`、`expanded.json`、`solved.json`、`current.json` 和 `schema.md`；其余区域可自由创建脚本、目录、二进制数据和 `tutorial.md`。分享码只导出机械定义，不导出保存局面、历史或附带解法；导出文件不含打乱步骤、模型配置或凭据。
+- 定义、展开数据和复原态每局生成一次；`current.json` 在真实转动成功时推进 `revision` 并原子重写，相机、笔记、文件操作、Lua 和完全受阻不推进。同一批动作中转完再读能看到新状态；写入失败时读取返回明确错误，恢复后重读可得到最新状态。
+- 文件工具：`ls`、`mkdir`、`read`、`write`、`head`、`tail`、`grep`、`json_read`、`json_browse`、`edit`。文本按 UTF-8 处理，`read`/`head`/`tail` 返回截断标志和续读位置；`json_browse` 按 JSON Pointer 分页列出指定层级的类型、条目数、字节数和子项 pointer，适合先摸清大 JSON 结构再用 `json_read` 取精确值；`edit` 默认要求唯一命中，失败不改文件。工具和 Lua 共用访问控制：拒绝父目录、绝对路径、盘符、链接/目录联接和工作区外路径，`puzzle/` 只读。默认配额：单文件 4 MiB、512 个文件、总计 32 MiB、单次读取 64 KiB、Lua 读取单文件上限 16 MiB。
+- Lua 5.4 由 `mlua` 内建编译（`lua54` + `vendored`，启用 `math`、`table`、`string`、`utf8`、`coroutine` 和位运算），无需另装 Lua。提供 `lua(file)` 运行工作区脚本、`lua_eval(code)` 运行短代码；全局 `fs` 读写工作区文件（文本/二进制），`json.decode`/`json.encode`/`json.null`/`json.array()` 处理 JSON，`require` 加载工作区 Lua 模块，修改模块后下次执行生效。禁用 `io`、`os`、`package`、`debug`、`dofile`、`loadfile` 和系统命令，不提供 Board、历史或求解器。默认限制：单次 5 秒、64 MiB 内存、输出 16 KiB、返回值 8 KiB；超时、内存超限、输出截断、取消、语法错误和运行错误都区分为回执字段，错误带脚本相对路径和可用行号，失败后仍可继续运行。结果通过文件持久化，回执有界，完整大结果需脚本写入工作区，模型不会自动收到原文件。
+- 新工具不改变最近视图，不计入实际转动或受阻步数，脚本返回 `solved=true` 不会结束未复原局面。真实转动仍走 `twist`，由 Cubex 内核判定。
+- 桌面运行中按停止会取消正在执行的 Lua（后台工作线程通过共享取消标志在指令钩子中检查），不会继续写文件或自动发起下一轮请求；工作区路径作为日志记录，工具回执和错误进入对话日志。
+- 研究模式把静态规则前置成常驻规则卡（坐标/符号、常见 JSON Pointer、Lua 模板和结构化 memo 提示），`schema.md` 只在细节不清时按需查阅；`feedback` 保留上一轮回执，`earlier_feedback` 用有界预算保留更早轮次，旧回执压缩成一行元数据，超预算裁剪。同一文件内容未变且原回执仍在保留窗口内时，重复 `read`/`head`/`tail`/`json_read`/`json_browse`/`grep` 返回 `cached`、`unchanged`、`see_round` 摘要，原回执被淘汰后重新返回完整内容。
+- 连续多轮没有成功转动、写笔记或成功运行 Lua 时，下一轮请求会附带 `stall_hint`（当前阈值为 6 轮），提醒模型先写最小验证/求解脚本或记录已确认事实。
+- 研究工具只在研究模式的提示词、工具列表和分发中可见；视觉模式和外部 MCP 的工具清单、提示词里没有它们，直接调用会报未知操作。
+
+离线验证（不需要模型密钥，不产生费用）：
+
+```sh
+cargo test --test agent_research
+cargo run -q --bin cubex-agent -- --help
+cargo test --test agent
+cargo test --test mcp
+```
+
+`examples/research/demo.lua` 是最小演示脚本：读取 `puzzle/solved.json` 与 `puzzle/current.json`，只根据文件比较建议逆动作，把摘要写入 `summary.json`。`tests/agent_research.rs` 的 `end_to_end_demo_runs_same_script_on_two_games` 用同一份脚本在宿主分别设置 `R`、`U` 的两局三阶上运行，再通过 `twist` 复原并复读最终快照、脚本与教程。
 
 桌面端的「Agent 模式」页可以新建多个 Agent 实例：在弹窗中选择已配置的模型和魔方后自动打乱并运行。左侧默认以浏览器式标签页查看各实例的实时魔方、步数和计时；关闭标签页不会结束模型或删除记录，可在「历史」窗口中搜索、筛选、恢复标签页或永久删除。控制面板底部是对话面板，可按实例查看模型的 memo、思考、工具调用与回执，并发送补充消息（随下一次请求交给模型）。关闭思考的实例在等待回复时显示「生成中」而不是「思考中」。模型运行期间魔方锁定，结束、出错或手动停止后可以手动转动。全局视图按实例数量排成网格显示全部实例的状态、步数和计时，点击任意画面回到标签页视图。每个实例的完整请求、响应、图片、事件与聊天记录保存在本机配置目录下的 `cubex/agent/runs/` 中。
 
@@ -60,13 +87,13 @@ Cubex 是一个用 Rust 2024 开发的异型魔方模拟器项目。目标是让
 }
 ```
 
-MCP 的 `tools/list` 和内部玩家共用 `src/agent/tools.rs` 注册表。外部客户端可直接调用 `sequence`，内部玩家继续使用每轮的 `actions`。资源 `cubex://agent/instructions` 提供当前魔方的 MCP 调用说明，`cubex://puzzle/current` 返回魔方 ID、序号和复原状态。笔记保存在配置目录的 `mcp-notes.db`，按 `global`、`puzzle`、`game` 隔离。
+MCP 的 `tools/list` 和内部玩家共用 `src/agent/tools.rs` 注册表，但只共享视觉模式工具；研究工具只加入研究模式的工具表，不出现在 MCP 的清单和提示中。外部客户端可直接调用 `sequence`，内部玩家继续使用每轮的 `actions`。资源 `cubex://agent/instructions` 提供当前魔方的 MCP 调用说明，`cubex://puzzle/current` 返回魔方 ID、序号和复原状态。笔记保存在配置目录的 `mcp-notes.db`，按 `global`、`puzzle`、`game` 隔离。
 
 - `twist` 和 `sequence` 默认仅返回 JSON 回执，传 `"image":true` 附一张最终图（三阶为六面图）。`structuredContent.changed` 表示至少成功转动了一步。
 - `sequence` 接受 1–8 步，例如 `{"moves":[{"axis":"A","region":1,"degrees":90},{"axis":"A","region":3,"steps":-1}]}`。每步任选 degrees 或 steps，符号始终以轴正端为准。示例对应三阶 R、L。遇到受阻、参数错误或复原立即停止，保留成功步骤。回执包含 executed、total、skipped、solved，失败时附从 1 开始的 failed_at 和 failed_move。skipped 只统计未尝试的后续步骤。
 - 三阶 `sheet` 接受 `{"mode":"text"}`、`{"mode":"image"}` 或默认的 `{"mode":"both"}`。faces 为每面三行颜色字符串，edges 依次给出上、右、下、左的相邻面。图中左上角标面名，四边标相邻面。
 
-以后给内部玩家新增观察类工具时，只需修改 `Command` 并在 `ToolSpec` 注册表中加入一项，内部提示词与 MCP 的 `tools/list` 就会同步更新；实现细节继续由共享的 `Toolbox` 和观察表承担。运行 `cargo test --test mcp` 可离线验证握手、工具列表、实时局面双向同步、图片返回、笔记和资源读取。
+以后给内部玩家新增观察类工具时，只需修改 `Command` 并在 `ToolSpec` 注册表中加入一项，内部提示词与 MCP 的 `tools/list` 就会同步更新（研究模式工具用单独的 `RESEARCH_TOOLS` 注册，不进入 MCP）；实现细节继续由共享的 `Toolbox` 和观察表承担。运行 `cargo test --test mcp` 可离线验证握手、工具列表、实时局面双向同步、图片返回、笔记和资源读取。
 
 ## TwistyLab 图库导入
 

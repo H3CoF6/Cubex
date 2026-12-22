@@ -71,12 +71,14 @@ pub struct Frame {
 pub struct Table {
     axes: axes::Axes,
     session: Session<Board>,
+    reference_board: Board,
     reference: Vec<Surface>,
     palette: Vec<Color32>,
     size: u32,
     scale: f32,
     camera: Camera,
     offset: Vec2,
+    initial_moves: Vec<String>,
 }
 
 fn sign(g: &Grip) -> f64 {
@@ -108,6 +110,13 @@ fn along(normal: V) -> DQuat {
     DQuat::from_mat3(&DMat3::from_cols(right, normal.cross(right), normal)).inverse()
 }
 
+/// Public twist/hold action parameters for every named grip of `board`.
+pub(crate) fn public_actions(board: &Board) -> std::collections::BTreeMap<String, Value> {
+    let axes = axes::Axes::new(board);
+    let grips = board.grips();
+    axes.public_actions(&grips)
+}
+
 impl Table {
     /// Host setup. Initial moves are never included in observations.
     pub fn new(id: &str, size: u32, setup: &[String]) -> Result<Self, String> {
@@ -122,7 +131,9 @@ impl Table {
                 .attempt(name)
                 .ok_or_else(|| format!("invalid or blocked setup: {name}"))?;
         }
-        Self::from_boards(reference, board, size)
+        let mut table = Self::from_boards(reference, board, size)?;
+        table.initial_moves = setup.to_vec();
+        Ok(table)
     }
 
     /// Build an observation table from a solved reference shape and a live
@@ -134,6 +145,7 @@ impl Table {
         }
         let axes = axes::Axes::new(&reference_board);
         let reference = reference_board.observe();
+        let reference_board_state = reference_board.clone();
         let palette = reference_board
             .palette()
             .map(|rgb| {
@@ -154,13 +166,25 @@ impl Table {
         Ok(Self {
             axes,
             session: Session::new(board),
+            reference_board: reference_board_state,
             reference,
             palette,
             size,
             scale: size as f32 * 0.46 / radius,
             camera: Camera::default(),
             offset: Vec2::ZERO,
+            initial_moves: Vec::new(),
         })
+    }
+
+    /// Record the host setup moves used before this table was created so
+    /// research exports can rebuild discrete models without reading history.
+    pub fn set_initial_moves(&mut self, moves: Vec<String>) {
+        self.initial_moves = moves;
+    }
+
+    pub fn initial_moves(&self) -> &[String] {
+        &self.initial_moves
     }
 
     pub(crate) fn last_turn(&self) -> Option<&str> {
@@ -172,6 +196,11 @@ impl Table {
 
     pub fn board(&self) -> &Board {
         self.session.puzzle()
+    }
+
+    /// Solved reference shape of this table.
+    pub fn reference_board(&self) -> &Board {
+        &self.reference_board
     }
 
     /// Names of all moves that actually changed the board, in order.

@@ -11,12 +11,17 @@ pub use toolbox::{ToolResponse, Toolbox};
 
 use crate::Board;
 use crate::observation::Table;
+use crate::research::ResearchLimits;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
-use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
@@ -24,6 +29,9 @@ pub const DEFAULT_MODEL: &str = "deepseek-flash";
 
 const RETRY: &str = "请尽快给出下一步 JSON，之后还有机会看图调整。";
 const ROUND_ACTION_LIMIT: usize = 8;
+const FEEDBACK_HISTORY_BYTES: usize = 4_500;
+const FEEDBACK_HISTORY_ROUNDS: i64 = 6;
+const STALL_ROUNDS: u32 = 6;
 
 /// Whether a reasoning setting keeps the model's thinking mode on.
 pub fn thinking_enabled(reasoning: Option<&str>) -> bool {
@@ -561,6 +569,22 @@ pub struct LiveHooks<'a> {
     pub ask: &'a mut LiveAsk<'a>,
 }
 
+#[derive(Clone)]
+struct FeedbackEntry {
+    id: u64,
+    round: i64,
+    op: String,
+    full: bool,
+    value: Value,
+}
+
+#[derive(Clone)]
+struct ReadCacheEntry {
+    entry_id: u64,
+    round: i64,
+    fingerprint: u64,
+}
+
 pub struct Player {
     toolbox: Toolbox,
     run_dir: PathBuf,
@@ -568,7 +592,14 @@ pub struct Player {
     system: String,
     recent: VecDeque<Value>,
     memo: String,
-    feedback: Vec<Value>,
+    feedback: Vec<FeedbackEntry>,
+    earlier_feedback: Vec<FeedbackEntry>,
+    read_cache: HashMap<String, ReadCacheEntry>,
+    next_feedback_id: u64,
+    round: i64,
+    round_actions: u32,
+    round_progress: bool,
+    idle_rounds: u32,
     inbox: Vec<String>,
     pub actions: i64,
     pub applied: i64,
@@ -577,6 +608,7 @@ pub struct Player {
     view: Value,
     pub model: String,
     pub reasoning: Option<String>,
+    research: bool,
 }
 
 impl Player {
@@ -586,17 +618,58 @@ impl Player {
         puzzle: &str,
         run_dir: PathBuf,
     ) -> Result<Self, String> {
+        Self::new_with_mode(table, notes, puzzle, run_dir, false, None)
+    }
+
+    /// Create a player with research mode and its per-game workspace.
+    pub fn new_research(
+        table: Table,
+        notes: Notebook,
+        puzzle: &str,
+        run_dir: PathBuf,
+        limits: ResearchLimits,
+    ) -> Result<Self, String> {
+        Self::new_with_mode(table, notes, puzzle, run_dir, true, Some(limits))
+    }
+
+    fn new_with_mode(
+        table: Table,
+        notes: Notebook,
+        puzzle: &str,
+        run_dir: PathBuf,
+        research: bool,
+        limits: Option<ResearchLimits>,
+    ) -> Result<Self, String> {
         fs::create_dir_all(run_dir.join("frames")).map_err(|e| e.to_string())?;
         let classic = puzzle == "3x3";
-        let system = tools::prompt(puzzle);
+        let system = if research {
+            tools::research_prompt(puzzle)
+        } else {
+            tools::prompt(puzzle)
+        };
+        let mut toolbox = Toolbox::new(table, notes, puzzle);
+        if research {
+            toolbox.enable_research(
+                &run_dir,
+                puzzle,
+                limits.unwrap_or(ResearchLimits::default()),
+            )?;
+        }
         let mut player = Self {
-            toolbox: Toolbox::new(table, notes, puzzle),
+            toolbox,
             run_dir,
             attempt: 0,
             system,
             recent: VecDeque::new(),
             memo: String::new(),
             feedback: Vec::new(),
+            earlier_feedback: Vec::new(),
+            read_cache: HashMap::new(),
+            next_feedback_id: 0,
+            round: 0,
+            round_actions: 0,
+            round_progress: false,
+            idle_rounds: 0,
             inbox: Vec::new(),
             actions: 0,
             applied: 0,
@@ -605,6 +678,7 @@ impl Player {
             view: Value::Null,
             model: DEFAULT_MODEL.to_owned(),
             reasoning: None,
+            research,
         };
         let initial = if classic {
             json!({"op": "sheet"})
@@ -617,6 +691,25 @@ impl Player {
             .clone();
         player.record(&initial);
         Ok(player)
+    }
+
+    /// True when the research workspace tools and Lua runtime are enabled.
+    pub fn research_enabled(&self) -> bool {
+        self.research
+    }
+
+    /// Workspace root when research mode is enabled.
+    pub fn workspace_dir(&self) -> Option<PathBuf> {
+        self.toolbox
+            .research()
+            .map(|session| session.workspace_root().to_path_buf())
+    }
+
+    /// Share a cancellation flag with the Lua runtime.
+    pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        if let Some(session) = self.toolbox.research_mut() {
+            session.set_cancel(cancel);
+        }
     }
 
     pub fn image(&self) -> &str {
@@ -644,10 +737,15 @@ impl Player {
     }
 
     pub fn solved(&self) -> bool {
-        self.view
-            .get("solved")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        self.is_solved()
+    }
+
+    /// Last research state export error, if the live state could not be saved.
+    pub fn export_error(&self) -> Option<String> {
+        self.toolbox
+            .research()
+            .and_then(|session| session.write_error())
+            .map(str::to_owned)
     }
 
     /// Run one tool through the shared toolbox, persist its image and keep the
@@ -680,6 +778,103 @@ impl Player {
         }
     }
 
+    /// Start one model-request round and update the stall counter from the
+    /// actions executed during the previous round.
+    fn begin_round(&mut self) {
+        if self.round > 0 && self.round_actions > 0 {
+            if self.round_progress {
+                self.idle_rounds = 0;
+            } else {
+                self.idle_rounds = self.idle_rounds.saturating_add(1);
+            }
+        }
+        self.round_progress = false;
+        self.round_actions = 0;
+        self.round += 1;
+    }
+
+    /// Move the previous round's receipts into the rolling history before the
+    /// next batch of actions starts.
+    fn start_actions(&mut self) {
+        let previous = std::mem::take(&mut self.feedback);
+        self.earlier_feedback.extend(previous);
+        self.age_feedback_history();
+    }
+
+    fn push_retry(&mut self, error: String) {
+        self.push_feedback_entry("parse", json!({"error": error, "retry": RETRY}), true);
+    }
+
+    fn push_feedback_entry(&mut self, op: &str, mut value: Value, full: bool) -> u64 {
+        if let Value::Object(fields) = &mut value {
+            if !fields.contains_key("round") {
+                fields.insert("round".into(), json!(self.round));
+            }
+            if !fields.contains_key("op") {
+                fields.insert("op".into(), Value::String(op.to_owned()));
+            }
+        }
+        let id = self.next_feedback_id;
+        self.next_feedback_id += 1;
+        self.feedback.push(FeedbackEntry {
+            id,
+            round: self.round,
+            op: op.to_owned(),
+            full,
+            value,
+        });
+        id
+    }
+
+    fn age_feedback_history(&mut self) {
+        let current = self.round;
+        for entry in &mut self.earlier_feedback {
+            if entry.full && entry.round + 1 < current {
+                entry.value = compress_feedback(&entry.value, &entry.op, entry.round);
+                entry.full = false;
+            }
+        }
+        self.earlier_feedback
+            .retain(|entry| entry.round + FEEDBACK_HISTORY_ROUNDS >= current);
+        loop {
+            if self.earlier_feedback.len() <= 1 {
+                break;
+            }
+            let values: Vec<&Value> = self
+                .earlier_feedback
+                .iter()
+                .map(|entry| &entry.value)
+                .collect();
+            let bytes = serde_json::to_string(&values)
+                .map(|text| text.len())
+                .unwrap_or(0);
+            if bytes <= FEEDBACK_HISTORY_BYTES {
+                break;
+            }
+            self.earlier_feedback.remove(0);
+        }
+        self.prune_read_cache();
+    }
+
+    fn prune_read_cache(&mut self) {
+        let active: HashSet<u64> = self
+            .feedback
+            .iter()
+            .chain(self.earlier_feedback.iter())
+            .filter(|entry| entry.full)
+            .map(|entry| entry.id)
+            .collect();
+        self.read_cache
+            .retain(|_, cached| active.contains(&cached.entry_id));
+    }
+
+    fn full_feedback_active(&self, id: u64) -> bool {
+        self.feedback
+            .iter()
+            .chain(self.earlier_feedback.iter())
+            .any(|entry| entry.id == id && entry.full)
+    }
+
     fn execute(&mut self, action: &Map<String, Value>) -> Value {
         let op = action
             .get("op")
@@ -687,6 +882,7 @@ impl Player {
             .unwrap_or("")
             .to_owned();
         self.actions += 1;
+        self.round_actions = self.round_actions.saturating_add(1);
         let response = self.record(action);
         let receipt = response.receipt;
         match receipt.get("outcome").and_then(Value::as_str) {
@@ -694,13 +890,54 @@ impl Player {
             Some("blocked") => self.blocked += 1,
             _ => (),
         }
-        if tools::find(&op).is_some_and(|spec| spec.kind == tools::ToolKind::Note) {
-            self.feedback.push(receipt.clone());
+        if action_made_progress(&op, &receipt) {
+            self.round_progress = true;
+        }
+        if let Some(spec) = tools::find_for(self.research, &op) {
+            match spec.kind {
+                tools::ToolKind::Note => {
+                    self.push_feedback_entry(&op, receipt.clone(), true);
+                }
+                tools::ToolKind::Research => {
+                    if is_cacheable_read(&op) && receipt.get("error").is_none() {
+                        let key = serde_json::to_string(action).unwrap_or_default();
+                        let fingerprint = receipt_fingerprint(&receipt);
+                        let hit = self
+                            .read_cache
+                            .get(&key)
+                            .filter(|cached| {
+                                cached.fingerprint == fingerprint
+                                    && self.full_feedback_active(cached.entry_id)
+                            })
+                            .cloned();
+                        if let Some(cached) = hit {
+                            let summary = cached_feedback_receipt(&receipt, &cached);
+                            self.push_feedback_entry(&op, summary, false);
+                        } else {
+                            let bounded = bounded_feedback(&receipt, &op);
+                            let id = self.push_feedback_entry(&op, bounded, true);
+                            self.read_cache.insert(
+                                key,
+                                ReadCacheEntry {
+                                    entry_id: id,
+                                    round: self.round,
+                                    fingerprint,
+                                },
+                            );
+                        }
+                    } else {
+                        let bounded = bounded_feedback(&receipt, &op);
+                        self.push_feedback_entry(&op, bounded, true);
+                    }
+                }
+                _ => (),
+            }
         }
 
         let mut recent_action = Map::new();
         for key in [
-            "op", "axis", "region", "degrees", "steps", "side", "id", "yaw", "pitch",
+            "op", "axis", "region", "degrees", "steps", "side", "id", "yaw", "pitch", "path",
+            "pointer", "offset", "limit", "file", "pattern",
         ] {
             if let Some(value) = action.get(key) {
                 recent_action.insert(key.to_owned(), value.clone());
@@ -708,9 +945,28 @@ impl Player {
         }
         let mut recent_receipt = Map::new();
         if let Value::Object(fields) = &receipt {
-            for key in ["outcome", "error", "degrees", "saved", "deleted"] {
+            for key in [
+                "outcome",
+                "error",
+                "degrees",
+                "saved",
+                "deleted",
+                "path",
+                "pointer",
+                "size",
+                "bytes",
+                "next",
+                "truncated",
+                "revision",
+                "count",
+                "ok",
+            ] {
                 if let Some(value) = fields.get(key) {
-                    recent_receipt.insert(key.to_owned(), value.clone());
+                    let value = value
+                        .as_str()
+                        .map(|text| json!(clip_text(text, 160)))
+                        .unwrap_or_else(|| value.clone());
+                    recent_receipt.insert(key.to_owned(), value);
                 }
             }
         }
@@ -730,13 +986,30 @@ impl Player {
     }
 
     fn request(&self, max_tokens: Option<i64>) -> Result<Value, String> {
+        let feedback: Vec<Value> = self
+            .feedback
+            .iter()
+            .map(|entry| entry.value.clone())
+            .collect();
+        let earlier_feedback: Vec<Value> = self
+            .earlier_feedback
+            .iter()
+            .map(|entry| entry.value.clone())
+            .collect();
         let mut state = json!({
             "view": self.view,
             "recent": self.recent.iter().cloned().collect::<Vec<_>>(),
             "memo": self.memo,
             "notebook": self.toolbox.notes_index(0)?,
-            "feedback": self.feedback,
+            "feedback": feedback,
+            "earlier_feedback": earlier_feedback,
         });
+        if self.idle_rounds >= STALL_ROUNDS {
+            state["stall_hint"] = json!(format!(
+                "已连续 {} 轮没有成功转动、写笔记或运行 Lua；请先写最小验证/求解脚本并运行，或把已确认事实写入 note_create，不要继续只读探索。",
+                self.idle_rounds
+            ));
+        }
         if !self.inbox.is_empty() {
             state["user_messages"] = json!(self.inbox);
         }
@@ -795,6 +1068,167 @@ fn parse_choice(choice: &Value) -> Result<Parsed, String> {
     })
 }
 
+/// Keep research receipts small enough to carry into the next model request.
+fn bounded_feedback(receipt: &Value, op: &str) -> Value {
+    const LIMIT: usize = 6000;
+    let text = receipt.to_string();
+    if text.len() <= LIMIT {
+        return receipt.clone();
+    }
+    // Paginate a readable content field instead of exposing a raw preview.
+    if let Some(content) = receipt.get("content").and_then(Value::as_str)
+        && let Some(fields) = receipt.as_object()
+    {
+        let offset = receipt.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let size = receipt
+            .get("size")
+            .and_then(Value::as_u64)
+            .unwrap_or(offset + content.len() as u64);
+        let originally_truncated = receipt
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut cut = content.len();
+        loop {
+            while cut > 0 && !content.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let mut page = fields.clone();
+            page.insert("op".into(), Value::String(op.to_owned()));
+            page.insert("content".into(), Value::String(content[..cut].to_owned()));
+            let next = offset + cut as u64;
+            page.insert("next".into(), json!(next));
+            page.insert(
+                "truncated".into(),
+                json!(originally_truncated || next < size || cut < content.len()),
+            );
+            let value = Value::Object(page);
+            if value.to_string().len() <= LIMIT {
+                return value;
+            }
+            if cut == 0 {
+                break;
+            }
+            cut -= 1;
+        }
+    }
+    let preview: String = text.chars().take(LIMIT).collect();
+    let mut object = Map::new();
+    object.insert("op".into(), Value::String(op.to_owned()));
+    object.insert("truncated".into(), Value::Bool(true));
+    object.insert("receipt_preview".into(), Value::String(preview));
+    Value::Object(object)
+}
+
+fn is_cacheable_read(op: &str) -> bool {
+    matches!(
+        op,
+        "read" | "head" | "tail" | "json_read" | "json_browse" | "grep"
+    )
+}
+
+fn receipt_fingerprint(receipt: &Value) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    receipt.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn clip_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut clipped: String = text.chars().take(max_chars).collect();
+    clipped.push('…');
+    clipped
+}
+
+fn action_made_progress(op: &str, receipt: &Value) -> bool {
+    match op {
+        "twist" => receipt.get("outcome").and_then(Value::as_str) == Some("applied"),
+        "lua" | "lua_eval" => receipt.get("ok") == Some(&Value::Bool(true)),
+        "note_create" | "note_update" => receipt.get("saved").is_some(),
+        _ => false,
+    }
+}
+
+fn cached_feedback_receipt(receipt: &Value, cached: &ReadCacheEntry) -> Value {
+    let mut summary = Map::new();
+    summary.insert("cached".into(), json!(true));
+    summary.insert("unchanged".into(), json!(true));
+    summary.insert("see_round".into(), json!(cached.round));
+    if let Some(fields) = receipt.as_object() {
+        for key in [
+            "path",
+            "pointer",
+            "offset",
+            "limit",
+            "size",
+            "bytes",
+            "count",
+            "next",
+            "truncated",
+        ] {
+            if let Some(value) = fields.get(key) {
+                summary.insert(key.to_owned(), value.clone());
+            }
+        }
+        if let Some(value) = fields.get("value") {
+            let encoded = value.to_string();
+            if encoded.len() <= 256 {
+                summary.insert("value".into(), value.clone());
+            }
+        }
+    }
+    summary.insert(
+        "hint".into(),
+        json!(format!(
+            "same result is already visible in round {} feedback; reuse it instead of rereading",
+            cached.round
+        )),
+    );
+    Value::Object(summary)
+}
+
+fn compress_feedback(value: &Value, op: &str, round: i64) -> Value {
+    let mut summary = Map::new();
+    summary.insert("compressed".into(), json!(true));
+    summary.insert("round".into(), json!(round));
+    summary.insert("op".into(), json!(op));
+    if let Some(fields) = value.as_object() {
+        for key in [
+            "path",
+            "pointer",
+            "offset",
+            "limit",
+            "size",
+            "bytes",
+            "count",
+            "next",
+            "truncated",
+            "outcome",
+            "error",
+            "ok",
+            "saved",
+            "deleted",
+            "id",
+            "revision",
+            "created",
+            "replaced",
+        ] {
+            let Some(item) = fields.get(key) else {
+                continue;
+            };
+            if let Some(text) = item.as_str() {
+                let max = if key == "error" { 180 } else { 120 };
+                summary.insert(key.to_owned(), json!(clip_text(text, max)));
+            } else if item.is_number() || item.is_boolean() || item.is_null() {
+                summary.insert(key.to_owned(), item.clone());
+            }
+        }
+    }
+    Value::Object(summary)
+}
+
 fn output_limit(total: Option<i64>, per_call: Option<i64>, used: i64) -> Option<i64> {
     total
         .map(|n| n.saturating_sub(used))
@@ -827,6 +1261,7 @@ where
             break;
         }
         count += 1;
+        player.begin_round();
         let folder = directory.join(format!("{count:03}"));
         fs::create_dir(&folder).map_err(|e| e.to_string())?;
         let request = player.request(limit)?;
@@ -881,12 +1316,10 @@ where
                         failed = true;
                     }
                     Ok(parsed) => {
-                        player.feedback.clear();
+                        player.start_actions();
                         match parsed {
                             Parsed::Retry(error) => {
-                                player
-                                    .feedback
-                                    .push(json!({"error": error, "retry": RETRY}));
+                                player.push_retry(error.clone());
                                 events.push(json!({"error": error}));
                             }
                             Parsed::Batch(memo, batch) => {
@@ -930,7 +1363,11 @@ where
             &json!({"elapsed_seconds": rounded}),
         )?;
         let encoded = serde_json::to_string(&events).map_err(|e| e.to_string())?;
-        println!("{} {}", count, encoded.chars().take(600).collect::<String>());
+        println!(
+            "{} {}",
+            count,
+            encoded.chars().take(600).collect::<String>()
+        );
         let _ = io::stdout().flush();
         if status == "solved" || failed {
             break;
@@ -940,7 +1377,7 @@ where
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
     });
-    let result = json!({
+    let mut result = json!({
         "status": status,
         "calls": count,
         "actions": player.actions,
@@ -949,6 +1386,9 @@ where
         "usage": usage,
         "image": player.image,
     });
+    if let Some(error) = player.export_error() {
+        result["export_error"] = json!(error);
+    }
     save(&directory.join("result.json"), &result)?;
     Ok(result)
 }
@@ -1020,6 +1460,7 @@ pub fn run_live(
             break;
         }
         count += 1;
+        player.begin_round();
         let folder = directory.join(format!("{count:03}"));
         fs::create_dir(&folder).map_err(|e| e.to_string())?;
         let request = player.request(limit)?;
@@ -1133,15 +1574,13 @@ pub fn run_live(
                         failed = true;
                     }
                     Ok(parsed) => {
-                        player.feedback.clear();
+                        player.start_actions();
                         match parsed {
                             Parsed::Retry(error) => {
                                 if !raw.trim().is_empty() {
                                     emit(LiveEvent::Say(raw));
                                 }
-                                player
-                                    .feedback
-                                    .push(json!({"error": error, "retry": RETRY}));
+                                player.push_retry(error.clone());
                                 events.push(json!({"error": error}));
                             }
                             Parsed::Batch(memo, batch) => {
@@ -1205,7 +1644,11 @@ pub fn run_live(
             &json!({"elapsed_seconds": rounded}),
         )?;
         let encoded = serde_json::to_string(&events).map_err(|e| e.to_string())?;
-        println!("{} {}", count, encoded.chars().take(600).collect::<String>());
+        println!(
+            "{} {}",
+            count,
+            encoded.chars().take(600).collect::<String>()
+        );
         let _ = io::stdout().flush();
         if stopped || status == "solved" || failed {
             break;
@@ -1215,7 +1658,7 @@ pub fn run_live(
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
     });
-    let result = json!({
+    let mut result = json!({
         "status": status,
         "calls": count,
         "actions": player.actions,
@@ -1224,6 +1667,9 @@ pub fn run_live(
         "usage": usage,
         "image": player.image,
     });
+    if let Some(error) = player.export_error() {
+        result["export_error"] = json!(error);
+    }
     save(&directory.join("result.json"), &result)?;
     emit(LiveEvent::Done(result.clone()));
     Ok(result)

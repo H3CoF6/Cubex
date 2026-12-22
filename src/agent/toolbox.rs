@@ -5,7 +5,9 @@ use super::Notebook;
 use super::tools::{self, ToolKind};
 use crate::Board;
 use crate::observation::{Command, Frame, Table};
+use crate::research::{ResearchLimits, ResearchSession};
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
 pub struct ToolResponse {
     /// Receipt returned to the caller (for classic `twist`, the twist receipt).
@@ -38,6 +40,7 @@ pub struct Toolbox {
     notes: Notebook,
     puzzle: String,
     classic: bool,
+    research: Option<ResearchSession>,
 }
 
 fn view_for(op: &str, receipt: &Value) -> Value {
@@ -58,6 +61,45 @@ impl Toolbox {
             notes,
             puzzle: puzzle.to_owned(),
             classic: puzzle == "3x3",
+            research: None,
+        }
+    }
+
+    /// Enable research tools for this toolbox with an isolated workspace.
+    pub fn enable_research(
+        &mut self,
+        run_dir: &Path,
+        puzzle: &str,
+        limits: ResearchLimits,
+    ) -> Result<(), String> {
+        let session = ResearchSession::new(
+            run_dir,
+            puzzle,
+            self.table.reference_board().clone(),
+            self.table.board().clone(),
+            limits,
+            self.table.initial_moves(),
+        )?;
+        self.research = Some(session);
+        Ok(())
+    }
+
+    pub fn research(&self) -> Option<&ResearchSession> {
+        self.research.as_ref()
+    }
+
+    pub fn research_mut(&mut self) -> Option<&mut ResearchSession> {
+        self.research.as_mut()
+    }
+
+    pub fn has_research(&self) -> bool {
+        self.research.is_some()
+    }
+
+    /// Share a cancellation flag with the research Lua runtime.
+    pub fn set_cancel(&mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        if let Some(session) = &mut self.research {
+            session.set_cancel(cancel);
         }
     }
 
@@ -101,7 +143,8 @@ impl Toolbox {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let Some(spec) = tools::find(&op) else {
+        let research = self.research.is_some();
+        let Some(spec) = tools::find_for(research, &op) else {
             return ToolResponse::error("unknown operation");
         };
         match spec.kind {
@@ -116,6 +159,10 @@ impl Toolbox {
                     changed: false,
                 },
                 Err(error) => ToolResponse::error(error),
+            },
+            ToolKind::Research => match &mut self.research {
+                Some(session) => session.apply(action, self.table.board()),
+                None => ToolResponse::error("unknown operation"),
             },
         }
     }
@@ -189,6 +236,7 @@ impl Toolbox {
             vec![Value::Object(args)]
         };
         let mut executed = 0;
+        let mut applied_names: Vec<String> = Vec::new();
         let mut receipt = json!({});
         for movement in &moves {
             let result = serde_json::from_value::<Move>(movement.clone())
@@ -206,6 +254,9 @@ impl Toolbox {
                 break;
             }
             executed += 1;
+            if let Some(name) = self.table.last_turn() {
+                applied_names.push(name.to_owned());
+            }
             applied(&self.table);
             if self.is_solved() {
                 break;
@@ -217,6 +268,16 @@ impl Toolbox {
             receipt["total"] = json!(moves.len());
             receipt["skipped"] =
                 json!(moves.len() - executed - usize::from(receipt.get("failed_at").is_some()));
+        }
+        let export_error = self.research.as_mut().and_then(|session| {
+            session
+                .note_board_change(self.table.board(), &applied_names)
+                .err()
+        });
+        if let Some(error) = export_error
+            && let Some(fields) = receipt.as_object_mut()
+        {
+            fields.insert("export_error".into(), json!(error));
         }
         let mut response = ToolResponse {
             receipt,

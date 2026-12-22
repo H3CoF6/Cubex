@@ -219,6 +219,8 @@ fn wall_drag_and_keyboard_round_trip() {
 fn scramble_and_switch() {
     fastrand::seed(42);
     let mut app = Cubex::default();
+    // Keep the assertion independent of the user's saved appearance prefs.
+    app.settings.appearance.scramble_ratio = 0.75;
     for i in 0..board::BUILTIN_CUBES {
         app.select_cube(i);
         app.scramble();

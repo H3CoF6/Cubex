@@ -62,7 +62,8 @@ fn reply(content: &str, finish: &str) -> Value {
 #[test]
 fn damaged_memo_rejects_the_entire_batch() {
     for memo in ["���试", r"\ufffd"] {
-        let reply = json!({"memo":"正常","actions":[{"op":"twist","axis":"D","region":1,"steps":1}]});
+        let reply =
+            json!({"memo":"正常","actions":[{"op":"twist","axis":"D","region":1,"steps":1}]});
         let content = reply.to_string().replace("正常", memo);
         assert!(parse(&content).unwrap_err().contains("U+FFFD"));
     }
@@ -254,13 +255,7 @@ fn no_host_commands_and_hard_budget() {
         ]
     })
     .to_string();
-    let result = run(
-        &mut player,
-        |_| Ok(reply(&content, "stop")),
-        10,
-        16384,
-    )
-    .unwrap();
+    let result = run(&mut player, |_| Ok(reply(&content, "stop")), 10, 16384).unwrap();
     assert_eq!(result["status"], "budget");
     assert_eq!(result["calls"], 1);
     assert_eq!(result["actions"], 1);
@@ -492,24 +487,23 @@ fn live_run_emits_thinking_deltas_and_cumulative_usage() {
     let mut messages = || Vec::new();
     let cancelled = || false;
     let mut events = Vec::new();
-    let mut ask = move |_request: &Value,
-                        on_stream: &mut dyn FnMut(StreamEvent)|
-          -> Result<Value, String> {
-        on_stream(StreamEvent::Reasoning("think ".into()));
-        on_stream(StreamEvent::Reasoning("more".into()));
-        on_stream(StreamEvent::Content(answer_content.clone()));
-        on_stream(StreamEvent::Usage {
-            prompt_tokens: 20,
-            completion_tokens: 10,
-        });
-        Ok(json!({
-            "choices": [{
-                "message": {"content": answer_content},
-                "finish_reason": "stop",
-            }],
-            "usage": {"prompt_tokens": 20, "completion_tokens": 10},
-        }))
-    };
+    let mut ask =
+        move |_request: &Value, on_stream: &mut dyn FnMut(StreamEvent)| -> Result<Value, String> {
+            on_stream(StreamEvent::Reasoning("think ".into()));
+            on_stream(StreamEvent::Reasoning("more".into()));
+            on_stream(StreamEvent::Content(answer_content.clone()));
+            on_stream(StreamEvent::Usage {
+                prompt_tokens: 20,
+                completion_tokens: 10,
+            });
+            Ok(json!({
+                "choices": [{
+                    "message": {"content": answer_content},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            }))
+        };
     let mut emit = |event: LiveEvent| events.push(event);
     let mut hooks = LiveHooks {
         cancelled: &cancelled,

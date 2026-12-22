@@ -289,6 +289,8 @@ struct AgentRecord {
     completion_tokens: i64,
     #[serde(default)]
     solved: bool,
+    #[serde(default)]
+    research: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -353,6 +355,7 @@ pub struct AgentInstance {
     pub model: String,
     pub base_url: String,
     pub reasoning: Option<String>,
+    pub research: bool,
     pub created_unix: u64,
     pub setup_moves: Vec<String>,
     pub moves: Vec<String>,
@@ -416,6 +419,13 @@ impl AgentInstance {
         self.cancel = Some(cancel.clone());
         self.tx = Some(msg_tx);
         self.rx = Some(ev_rx);
+        if self.research {
+            self.logs.push(AgentLog::info(
+                "workspace",
+                run_dir.join("workspace").display().to_string(),
+            ));
+            self.logs_dirty = true;
+        }
         spawn_worker(WorkerInit {
             scramble_ratio,
             puzzle_index: self.puzzle,
@@ -426,6 +436,7 @@ impl AgentInstance {
             base_url: self.base_url.clone(),
             model: self.model.clone(),
             reasoning: self.reasoning.clone(),
+            research: self.research,
             id: self.id,
             created_unix: now_unix(),
             run_dir,
@@ -590,6 +601,7 @@ struct WorkerInit {
     base_url: String,
     model: String,
     reasoning: Option<String>,
+    research: bool,
     id: u64,
     created_unix: u64,
     run_dir: PathBuf,
@@ -598,10 +610,7 @@ struct WorkerInit {
     cancel: Arc<AtomicBool>,
 }
 
-fn forward_stream_events(
-    rx: &Receiver<StreamEvent>,
-    on_stream: &mut dyn FnMut(StreamEvent),
-) {
+fn forward_stream_events(rx: &Receiver<StreamEvent>, on_stream: &mut dyn FnMut(StreamEvent)) {
     let mut reasoning = String::new();
     while let Ok(event) = rx.try_recv() {
         match event {
@@ -630,6 +639,7 @@ fn spawn_worker(init: WorkerInit) {
         base_url,
         model,
         reasoning,
+        research,
         id,
         created_unix,
         run_dir,
@@ -664,7 +674,10 @@ fn spawn_worker(init: WorkerInit) {
                 }
                 let moves: Vec<_> = session.events().iter().map(|e| e.action.clone()).collect();
                 let board = session.puzzle().clone();
-                let _ = tx.send(AgentEvent::Scrambled(Box::new(board.clone()), moves.clone()));
+                let _ = tx.send(AgentEvent::Scrambled(
+                    Box::new(board.clone()),
+                    moves.clone(),
+                ));
                 (board, moves)
             } else {
                 (initial_board, setup_moves)
@@ -677,6 +690,7 @@ fn spawn_worker(init: WorkerInit) {
                     "setup": setup_moves,
                     "model": model,
                     "reasoning": reasoning.clone(),
+                    "mode": if research { "research" } else { "visual" },
                     "created_unix": created_unix,
                     "tokens": null,
                     "per_call": null,
@@ -685,11 +699,23 @@ fn spawn_worker(init: WorkerInit) {
             let notes_path = agent_home().join("notes.db");
             let reference = std::panic::catch_unwind(|| Board::load(puzzle_index))
                 .map_err(|_| "魔方加载失败".to_owned())?;
-            let table = Table::from_boards(reference, initial_board, 512)?;
+            let mut table = Table::from_boards(reference, initial_board, 512)?;
+            table.set_initial_moves(setup_moves.clone());
             let notes = Notebook::open(&notes_path, &puzzle_id, &game)?;
-            let mut player = Player::new(table, notes, &puzzle_id, run_dir.clone())?;
+            let mut player = if research {
+                Player::new_research(
+                    table,
+                    notes,
+                    &puzzle_id,
+                    run_dir.clone(),
+                    cubex::research::ResearchLimits::default(),
+                )?
+            } else {
+                Player::new(table, notes, &puzzle_id, run_dir.clone())?
+            };
             player.model = model;
             player.reasoning = reasoning;
+            player.set_cancel(cancel.clone());
             let cancel_check = cancel.clone();
             let cancelled = move || cancel_check.load(Ordering::Relaxed);
             let rx = rx;
@@ -828,6 +854,7 @@ impl HistoryFilter {
 
 struct NewAgentDialog {
     model_id: Option<u64>,
+    research: bool,
     puzzle_query: String,
     highlight: Option<usize>,
     preview: Option<(usize, Board, Vec<Surface>)>,
@@ -882,6 +909,7 @@ impl AgentMode {
                 model: record.model,
                 base_url: record.base_url,
                 reasoning: record.reasoning,
+                research: record.research,
                 created_unix: record.created_unix,
                 setup_moves: record.setup_moves,
                 moves: record.moves,
@@ -956,9 +984,7 @@ impl AgentMode {
     }
 
     fn any_running(&self) -> bool {
-        self.instances
-            .iter()
-            .any(|inst| inst.status.is_working())
+        self.instances.iter().any(|inst| inst.status.is_working())
     }
 
     fn persist_if_dirty(&mut self) {
@@ -981,6 +1007,7 @@ impl AgentMode {
                 model: inst.model.clone(),
                 base_url: inst.base_url.clone(),
                 reasoning: inst.reasoning.clone(),
+                research: inst.research,
                 created_unix: inst.created_unix,
                 elapsed: inst.elapsed(),
                 status: inst.status,
@@ -1088,7 +1115,8 @@ impl AgentMode {
                 inst.setup_moves = moves;
                 inst.solved = board.is_solved();
                 inst.set_board(*board);
-                inst.logs.push(AgentLog::info("start", inst.setup_moves.len().to_string()));
+                inst.logs
+                    .push(AgentLog::info("start", inst.setup_moves.len().to_string()));
                 inst.logs_dirty = true;
                 self.dirty = true;
             }
@@ -1460,6 +1488,7 @@ impl Cubex {
         let model_id = self.settings.ai_configs.first().map(|c| c.id);
         self.agent.new_dialog = Some(NewAgentDialog {
             model_id,
+            research: false,
             puzzle_query: String::new(),
             highlight: Some(0),
             preview: None,
@@ -1468,7 +1497,12 @@ impl Cubex {
         });
     }
 
-    fn create_agent_instance(&mut self, cfg: &AiConfig, puzzle_index: usize) -> Result<(), String> {
+    fn create_agent_instance(
+        &mut self,
+        cfg: &AiConfig,
+        puzzle_index: usize,
+        research: bool,
+    ) -> Result<(), String> {
         if puzzle_index >= cubes().len() {
             return Err(ui::t(self.lang(), "Unknown puzzle", "未知魔方").into());
         }
@@ -1504,6 +1538,7 @@ impl Cubex {
             model,
             base_url,
             reasoning: cfg.reasoning.clone(),
+            research,
             created_unix,
             setup_moves: Vec::new(),
             moves: Vec::new(),
@@ -1551,15 +1586,26 @@ impl Cubex {
         }
         let config = self.settings.ai_configs.iter().find(|cfg| {
             let url = cfg.base_url.trim();
-            let url = if url.is_empty() { cubex::agent::DEFAULT_BASE_URL } else { url };
+            let url = if url.is_empty() {
+                cubex::agent::DEFAULT_BASE_URL
+            } else {
+                url
+            };
             cfg.model.trim() == inst.model && url == inst.base_url && !cfg.api_key.trim().is_empty()
         });
         let next_reasoning = config.map(|cfg| cfg.reasoning.clone());
         let restart = || -> Result<_, String> {
-            let cfg = config.ok_or_else(|| ui::t(
-                lang, "Check the model and API key in Settings", "请在设置中检查模型和 API Key"
-            ).to_owned())?;
-            let run_dir = inst.run_dir.join(format!("restart-{}-{:08x}", now_unix(), fastrand::u32(..)));
+            let cfg = config.ok_or_else(|| {
+                ui::t(
+                    lang,
+                    "Check the model and API key in Settings",
+                    "请在设置中检查模型和 API Key",
+                )
+                .to_owned()
+            })?;
+            let run_dir =
+                inst.run_dir
+                    .join(format!("restart-{}-{:08x}", now_unix(), fastrand::u32(..)));
             fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
             Ok((cfg.api_key.trim().to_owned(), run_dir))
         };
@@ -1568,9 +1614,10 @@ impl Cubex {
                 if let Some(reasoning) = next_reasoning {
                     inst.reasoning = reasoning;
                 }
-                inst.logs.push(AgentLog::info("restart", ui::t(
-                    lang, "Restarted", "已重新启动"
-                ).into()));
+                inst.logs.push(AgentLog::info(
+                    "restart",
+                    ui::t(lang, "Restarted", "已重新启动").into(),
+                ));
                 inst.calls = 0;
                 inst.actions = 0;
                 inst.applied = 0;
@@ -2643,30 +2690,30 @@ impl Cubex {
             y += 30.;
 
             // Time, steps and tokens.
-            let (elapsed, steps, prompt_tokens, completion_tokens) =
-                if view == AgentView::Overview {
-                    let open: Vec<&AgentInstance> = self
-                        .agent
-                        .instances
-                        .iter()
-                        .filter(|i| self.agent.open_tabs.contains(&i.id))
-                        .collect();
-                    let total_steps: i64 = open.iter().map(|i| i.steps()).sum();
-                    let max_elapsed = open.iter().map(|i| i.elapsed()).fold(0., f64::max);
-                    let prompt_tokens = open.iter().map(|i| i.prompt_tokens).sum();
-                    let completion_tokens = open.iter().map(|i| i.completion_tokens).sum();
-                    (max_elapsed, total_steps, prompt_tokens, completion_tokens)
-                } else if let Some(index) = selected_index {
-                    let inst = &self.agent.instances[index];
-                    (
-                        inst.elapsed(),
-                        inst.steps(),
-                        inst.prompt_tokens,
-                        inst.completion_tokens,
-                    )
-                } else {
-                    (0., 0, 0, 0)
-                };
+            let (elapsed, steps, prompt_tokens, completion_tokens) = if view == AgentView::Overview
+            {
+                let open: Vec<&AgentInstance> = self
+                    .agent
+                    .instances
+                    .iter()
+                    .filter(|i| self.agent.open_tabs.contains(&i.id))
+                    .collect();
+                let total_steps: i64 = open.iter().map(|i| i.steps()).sum();
+                let max_elapsed = open.iter().map(|i| i.elapsed()).fold(0., f64::max);
+                let prompt_tokens = open.iter().map(|i| i.prompt_tokens).sum();
+                let completion_tokens = open.iter().map(|i| i.completion_tokens).sum();
+                (max_elapsed, total_steps, prompt_tokens, completion_tokens)
+            } else if let Some(index) = selected_index {
+                let inst = &self.agent.instances[index];
+                (
+                    inst.elapsed(),
+                    inst.steps(),
+                    inst.prompt_tokens,
+                    inst.completion_tokens,
+                )
+            } else {
+                (0., 0, 0, 0)
+            };
             ui::label(
                 &raw,
                 pos2(inner.left(), y),
@@ -3248,6 +3295,18 @@ impl Cubex {
                     );
                 });
 
+                ui.horizontal(|ui| {
+                    ui.add_space(20.);
+                    ui.checkbox(
+                        &mut dialog.research,
+                        ui::t(
+                            lang,
+                            "Research mode (workspace files + Lua, slower)",
+                            "研究模式（工作区文件 + Lua，较慢）",
+                        ),
+                    );
+                });
+
                 // Step 1: model.
                 ui.add_space(2.);
                 ui.horizontal(|ui| {
@@ -3345,7 +3404,11 @@ impl Cubex {
                                             );
                                             let mut meta = cfg.base_url.clone();
                                             if let Some(reason) = &cfg.reasoning {
-                                                meta.push_str(ui::t(lang, " · Reasoning ", " · 思考 "));
+                                                meta.push_str(ui::t(
+                                                    lang,
+                                                    " · Reasoning ",
+                                                    " · 思考 ",
+                                                ));
                                                 meta.push_str(ui::reasoning_name(lang, reason));
                                             }
                                             ui::label(
@@ -3669,10 +3732,12 @@ impl Cubex {
                 .and_then(|id| configs.iter().find(|c| c.id == id).cloned());
             let idx = dialog.highlight;
             match (cfg, idx) {
-                (Some(cfg), Some(idx)) => match self.create_agent_instance(&cfg, idx) {
-                    Ok(()) => close = true,
-                    Err(error) => dialog.error = Some(error),
-                },
+                (Some(cfg), Some(idx)) => {
+                    match self.create_agent_instance(&cfg, idx, dialog.research) {
+                        Ok(()) => close = true,
+                        Err(error) => dialog.error = Some(error),
+                    }
+                }
                 _ => {
                     dialog.error =
                         Some(ui::t(lang, "Choose a model and a puzzle", "请选择模型和魔方").into());
@@ -4149,8 +4214,7 @@ fn render_log_entry(ui: &mut Ui, log: &AgentLog, pal: &Palette, lang: Lang, key:
                     ui.set_width((ui.available_width() - 2.).max(80.));
                     ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                         ui.spacing_mut().item_spacing = vec2(6., 0.);
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
                         icons::draw(ui.painter(), Icon::Bot, icon_rect.center(), 12., pal.muted);
                         ui.add(
                             egui::Label::new(
@@ -4220,16 +4284,18 @@ impl AgentMode {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn restarted_turns_keep_history_and_land_on_the_worker_board() {
-        let mut mode = AgentMode::from_store(serde_json::from_value(json!({
-            "instances": [{"id": 1, "puzzle": 0, "setup_moves": ["F"], "moves": ["R"]}]
-        })).unwrap());
+        let mut mode = AgentMode::from_store(
+            serde_json::from_value(json!({
+                "instances": [{"id": 1, "puzzle": 0, "setup_moves": ["F"], "moves": ["R"]}]
+            }))
+            .unwrap(),
+        );
         let inst = &mut mode.instances[0];
         assert!(inst.can_restart());
         inst.run_start = inst.moves.len();
@@ -4262,5 +4328,30 @@ mod tests {
         for (actual, expected) in inst.surfaces.iter().zip(Board::load(0).observe()) {
             assert_eq!(actual.solid, expected.solid);
         }
+    }
+
+    #[test]
+    fn legacy_history_without_workspace_mode_still_loads_as_visual() {
+        let legacy = serde_json::from_value(json!({
+            "instances": [{"id": 2, "puzzle": 0, "setup_moves": ["F"], "moves": ["R"]}]
+        }))
+        .unwrap();
+        let mode = AgentMode::from_store(legacy);
+        assert_eq!(mode.instances.len(), 1);
+        assert!(!mode.instances[0].research);
+        assert_eq!(mode.instances[0].moves, ["R"]);
+
+        let research = serde_json::from_value(json!({
+            "instances": [{
+                "id": 3,
+                "puzzle": 0,
+                "setup_moves": ["F"],
+                "moves": ["R"],
+                "research": true
+            }]
+        }))
+        .unwrap();
+        let mode = AgentMode::from_store(research);
+        assert!(mode.instances[0].research);
     }
 }

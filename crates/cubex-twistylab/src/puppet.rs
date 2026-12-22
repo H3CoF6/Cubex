@@ -51,10 +51,15 @@ fn cube(center: V) -> Solid {
     solid
 }
 
-fn part(logical: Vec<Solid>, piece: &Piece, palette: &BTreeMap<[i32; 3], usize>) -> Part {
+fn part(
+    logical: Vec<Solid>,
+    piece: &Piece,
+    palette: &BTreeMap<[i32; 3], usize>,
+) -> (Part, Vec<Option<usize>>) {
     let cells = &piece.cells;
     let mut collision = Vec::new();
     let mut faces = Vec::new();
+    let mut face_ids = Vec::new();
     for &cell in cells {
         let center = vec(cell);
         let mut hull = cube(center);
@@ -67,10 +72,16 @@ fn part(logical: Vec<Solid>, piece: &Piece, palette: &BTreeMap<[i32; 3], usize>)
             // A centre or edge can start underneath a different piece's
             // overhang. Its sticker directions belong to the piece itself.
             let direction = f.normal.as_ivec3().to_array();
+            let sticker_id = piece
+                .stickers
+                .iter()
+                .zip(&piece.faces)
+                .find_map(|(&id, &normal)| (normal == direction).then_some(id));
             face.sticker = piece
                 .faces
                 .contains(&direction)
                 .then(|| palette[&direction]);
+            face_ids.push(face.sticker.is_some().then_some(sticker_id).flatten());
             // Adjacent exterior tiles of one rigid piece form one sticker,
             // including the L-shaped patches around the small edge pieces.
             if face.sticker.is_some() {
@@ -101,11 +112,98 @@ fn part(logical: Vec<Solid>, piece: &Piece, palette: &BTreeMap<[i32; 3], usize>)
         }
         collision.push(hull);
     }
-    Part {
-        logical,
-        collision,
-        surface: vec![Solid(faces, false)],
+    (
+        Part {
+            logical,
+            collision,
+            surface: vec![Solid(faces, false)],
+        },
+        face_ids,
+    )
+}
+
+/// Host export data for the discrete Puppet I model.
+pub struct PuppetInfo {
+    pub goal: Vec<String>,
+    pub bandage_groups: Vec<Vec<usize>>,
+    /// Sticker id -> home (position, normal).
+    pub slot_keys: Vec<([i32; 3], [i32; 3])>,
+    /// Assembly part index -> face index -> sticker id.
+    pub part_faces: Vec<Vec<Option<usize>>>,
+}
+
+/// Decode the discrete layouts and the sticker-to-part mapping without change.
+pub fn puppet_info(input: &str) -> Result<PuppetInfo> {
+    let Share { d, .. } = decode(input)?;
+    let shapes = d.shapes;
+    let goal = d.state.goal;
+    if shapes.size != 5 || shapes.core != [[0; 3]] || shapes.pieces.len() != 26 || goal.len() != 54
+    {
+        return Err("expected Puppet I shapes".into());
     }
+    let mut slots = BTreeMap::new();
+    let mut by_id = BTreeMap::new();
+    let mut palette = BTreeMap::new();
+    let mut cells = BTreeSet::new();
+    for p in &shapes.pieces {
+        if p.stickers.len() != p.faces.len() || !(1..=3).contains(&p.faces.len()) {
+            return Err("invalid piece".into());
+        }
+        let pos = p.faces.iter().copied().map(vec).sum::<V>();
+        if pos.length_squared() != p.faces.len() as f64 {
+            return Err("inconsistent piece normals".into());
+        }
+        for (&id, &normal) in p.stickers.iter().zip(&p.faces) {
+            let key = slot(pos, vec(normal));
+            if id >= 54
+                || by_id.insert(id, key).is_some()
+                || slots.insert(key, id).is_some()
+                || palette
+                    .insert(normal, &goal[id])
+                    .is_some_and(|c| c != &goal[id])
+            {
+                return Err("invalid sticker layout".into());
+            }
+        }
+        for &cell in &p.cells {
+            if cell == [0; 3] || cell.iter().any(|v| !(-2..=1).contains(v)) || !cells.insert(cell) {
+                return Err("invalid voxel layout".into());
+            }
+        }
+    }
+    if cells.len() != 63 || slots.len() != 54 {
+        return Err("incomplete Puppet I model".into());
+    }
+    let standard = ["🟥", "🟧", "⬜", "🟨", "🟩", "🟦"];
+    let indices = palette
+        .iter()
+        .map(|(&n, c)| {
+            standard
+                .iter()
+                .position(|&x| x == c.as_str())
+                .map(|id| (n, id))
+        })
+        .collect::<Option<BTreeMap<_, _>>>()
+        .unwrap_or_else(|| palette.keys().enumerate().map(|(i, &n)| (n, i)).collect());
+    let group = d.bandage.groups;
+    let mut part_faces = Vec::new();
+    for p in &shapes.pieces {
+        if p.cells.is_empty() {
+            continue;
+        }
+        let (_, ids) = part(Vec::new(), p, &indices);
+        part_faces.push(ids);
+    }
+    let mut slot_keys = vec![([0; 3], [0; 3]); 54];
+    for id in 0..54 {
+        slot_keys[id] = by_id[&id];
+    }
+    Ok(PuppetInfo {
+        goal,
+        bandage_groups: group,
+        slot_keys,
+        part_faces,
+    })
 }
 
 fn moves() -> BTreeMap<String, LayerTurn> {
@@ -282,7 +380,7 @@ pub fn puppet(input: &str) -> Result<Assembly> {
         if ids.len() == 1 {
             centers.push((parts.len(), vec(p.faces[0])));
         }
-        parts.push(part(logical, p, &indices));
+        parts.push(part(logical, p, &indices).0);
         poses.push(q);
     }
     if !bound || placed.len() != 54 || parts.len() != 20 || centers.len() != 3 {

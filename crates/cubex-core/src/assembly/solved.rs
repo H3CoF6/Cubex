@@ -222,6 +222,26 @@ impl Assembly {
         Ok(self)
     }
 
+    /// Full solved rule for host export (parameters preserved).
+    pub fn solved_rule(&self) -> SolvedRule {
+        self.goal.rule
+    }
+
+    /// Saved construction-time solved patterns for host export.
+    pub fn saved_patterns(&self) -> Vec<Vec<(V, V, usize)>> {
+        self.goal
+            .saved
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .stickers
+                    .iter()
+                    .map(|sticker| (sticker.center, sticker.normal, sticker.color))
+                    .collect()
+            })
+            .collect()
+    }
+
     pub(super) fn check_goal(&self) -> bool {
         use SolvedRule::*;
         match self.goal.rule {

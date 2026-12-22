@@ -435,6 +435,11 @@ impl Twistylab {
         self.mechanism.observe()
     }
 
+    /// Underlying discrete mechanism (rules, current slot stickers, bundles).
+    pub fn mechanism(&self) -> &Mechanism {
+        &self.mechanism
+    }
+
     pub fn color_index(&self, color: &str) -> usize {
         self.colors.get(color).copied().unwrap_or(0)
     }
